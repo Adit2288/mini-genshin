@@ -29,24 +29,6 @@ A **Genshin-Impact-inspired stylized 3D action RPG vertical slice** built with *
 
 ---
 
-## Project Structure
-```text
-mini-genshin/
-├── .github/workflows/deploy.yml   # GitHub Pages auto-deploy
-├── docs/milestone-1.png           # Milestone 1 gameplay screenshot
-├── index.html                     # Canvas + HUD layout
-└── src/
-    ├── main.ts                    # Game loop, third-person camera, input & HUD sync
-    ├── world.ts                   # Floating island, ruins, instanced grass & sky dome
-    ├── player.ts                  # Hero rig, locomotion, combo & skill state machine
-    ├── enemies.ts                 # Hydro Slimes, Remnant Guard AI & elemental reactions
-    ├── vfx.ts                     # Slash arcs, particles, lightning & floating damage text
-    ├── toon.ts                    # 3-band toon gradient map & procedural textures
-    └── style.css                  # Genshin-inspired HUD styling
-```
-
----
-
 ## Run Locally
 ```bash
 git clone https://github.com/Adit2288/mini-genshin.git
@@ -54,7 +36,6 @@ cd mini-genshin
 npm install
 npm run dev
 ```
-Open the local URL printed by Vite (default: `http://127.0.0.1:5173`).
 
 To create a production build:
 ```bash
@@ -68,3 +49,8 @@ npm run build
 - [ ] **Milestone 2:** Visual overhaul (stylized painted textures, WebGL Bloom glow, Fresnel slime shaders, anime outlines, denser foliage & clouds)
 - [ ] **Milestone 3:** Rigged `.glb` anime character + Mixamo combat animations
 - [ ] **Milestone 4:** Character switching (`1` / `2`) & multi-element reactions
+
+---
+
+## License
+Distributed under the **MIT License**. See [LICENSE](./LICENSE) for more information.
