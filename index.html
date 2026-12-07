@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mini-Genshin 3D — Stylized Action RPG Prototype</title>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+
+    <div id="hud">
+      <!-- Top Left: Circular Radar Minimap -->
+      <div class="minimap-wrap">
+        <canvas id="minimap" width="136" height="136"></canvas>
+        <span class="minimap-north">N</span>
+      </div>
+
+      <!-- Top Center: Target / Boss Bar -->
+      <div id="boss-bar" class="boss-bar">
+        <div id="boss-name" class="boss-name">REMNANT GUARD</div>
+        <div class="boss-track">
+          <div id="boss-fill" class="boss-fill" style="width: 100%"></div>
+          <span id="boss-pct" class="boss-pct">100%</span>
+        </div>
+      </div>
+
+      <!-- Top Right: FPS & Camera Hint -->
+      <div class="top-right-panel">
+        <div id="fps-badge" class="pill">60 FPS</div>
+        <div id="score-badge" class="pill">Defeated: 0</div>
+      </div>
+
+      <!-- Floating 3D-projected Enemy HP Bars & Damage Popups -->
+      <div id="world-ui-layer"></div>
+
+      <!-- Bottom Center: Player HP & Stamina -->
+      <div class="player-bars">
+        <div class="bar-row">
+          <div class="bar-track hp-track">
+            <div id="player-hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
+            <span id="player-hp-text" class="bar-text">HP: 2350 / 2350</span>
+          </div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-track sr-track">
+            <div id="player-sr-fill" class="bar-fill sr-fill" style="width: 100%"></div>
+            <span id="player-sr-text" class="bar-text">SR: 100 / 100</span>
+          </div>
+        </div>
+        <div class="controls-hint">
+          <span><b>WASD</b> Move</span>
+          <span><b>Drag / Click</b> Orbit &amp; Slash</span>
+          <span><b>Space</b> Jump</span>
+          <span><b>Shift</b> Dash</span>
+          <span><b>E</b> Electro Slash</span>
+          <span><b>Q</b> Tempest Burst</span>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Skill Icons -->
+      <div class="skills-dock">
+        <button id="btn-skill-e" class="skill-btn" type="button" title="Elemental Skill (E)">
+          <span class="skill-icon">⚡</span>
+          <span id="cd-e" class="skill-cd hidden"></span>
+          <span class="skill-key">E</span>
+        </button>
+        <button id="btn-skill-dash" class="skill-btn small" type="button" title="Dash (Shift)">
+          <span class="skill-icon">💨</span>
+          <span id="cd-dash" class="skill-cd hidden"></span>
+          <span class="skill-key">Shift</span>
+        </button>
+        <button id="btn-skill-q" class="skill-btn burst" type="button" title="Elemental Burst (Q)">
+          <span class="skill-icon">💠</span>
+          <span id="cd-q" class="skill-cd hidden"></span>
+          <span class="skill-key">Q</span>
+        </button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
