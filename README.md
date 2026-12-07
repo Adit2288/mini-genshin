@@ -44,13 +44,5 @@ npm run build
 
 ---
 
-## Roadmap
-- [x] **Milestone 1:** Core 3D island, third-person combat, slimes & guard, elemental reactions, and HUD
-- [ ] **Milestone 2:** Visual overhaul (stylized painted textures, WebGL Bloom glow, Fresnel slime shaders, anime outlines, denser foliage & clouds)
-- [ ] **Milestone 3:** Rigged `.glb` anime character + Mixamo combat animations
-- [ ] **Milestone 4:** Character switching (`1` / `2`) & multi-element reactions
-
----
-
 ## License
 Distributed under the **MIT License**. See [LICENSE](./LICENSE) for more information.
