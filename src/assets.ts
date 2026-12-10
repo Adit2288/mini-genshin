@@ -90,10 +90,24 @@ async function loadGlbSafe(url: string): Promise<THREE.Object3D | null> {
   }
 }
 
+async function loadFirstAvailableVrm(urls: string[]): Promise<VRM | null> {
+  for (const url of urls) {
+    const vrm = await loadVrmFromUrl(url);
+    if (vrm) return vrm;
+  }
+  return null;
+}
+
 export async function loadAllGameAssets(): Promise<LoadedGameAssets> {
+  const forcePublic = new URLSearchParams(window.location.search).has('public');
+  const heroUrls = forcePublic ? ['./assets/vita-hero.vrm'] : ['./assets/hero.vrm', './assets/vita-hero.vrm'];
+  const bossUrls = forcePublic
+    ? ['./assets/shibu-boss.vrm']
+    : ['./assets/ultimate_monster.vrm', './assets/shibu-boss.vrm'];
+
   const [heroVrm, ultimateMonsterVrm, katanaRaw, shurikenRaw, regularRaw] = await Promise.all([
-    loadVrmFromUrl('./assets/hero.vrm'),
-    loadVrmFromUrl('./assets/ultimate_monster.vrm'),
+    loadFirstAvailableVrm(heroUrls),
+    loadFirstAvailableVrm(bossUrls),
     loadGlbSafe(encodeURI('./assets/Katana by Pichuliru - 15A7InejC7.glb')),
     loadGlbSafe(encodeURI('./assets/Shuriken by iPoly3D - w0Bl7XGt2w.glb')),
     loadGlbSafe('./assets/regular_monster.glb'),

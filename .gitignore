@@ -22,3 +22,5 @@ Thumbs.db
 # Local-only VRoid models (respecting creator no-redistribution terms)
 *.vrm
 public/assets/*.vrm
+!public/assets/vita-hero.vrm
+!public/assets/shibu-boss.vrm
