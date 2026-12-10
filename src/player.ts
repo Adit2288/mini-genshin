@@ -4,6 +4,7 @@ import { LoadedGameAssets } from './assets';
 import { createToonMaterial } from './toon';
 import { getGroundHeight, ISLAND_RADIUS, Obstacle } from './world';
 import { ShurikenHitCallback, VfxSystem } from './vfx';
+import { sound } from './audio';
 
 export type AttackKind = 'combo1' | 'combo2' | 'combo3' | 'shuriken' | 'skillE' | 'burstQ';
 
@@ -172,7 +173,21 @@ export class PlayerController {
     b.rotation.z = THREE.MathUtils.lerp(b.rotation.z, rz, speed);
   }
 
-  triggerBasicAttack(): void {
+  faceToward(targetPos: THREE.Vector3): void {
+    const dx = targetPos.x - this.position.x;
+    const dz = targetPos.z - this.position.z;
+    if (dx * dx + dz * dz > 0.001) {
+      this.facingYaw = Math.atan2(dx, dz);
+    }
+  }
+
+  heal(amount: number, vfx: VfxSystem): void {
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0x4ade80, 14, 4.5);
+  }
+
+  triggerBasicAttack(targetPos?: THREE.Vector3 | null): void {
+    if (targetPos) this.faceToward(targetPos);
     if (this.actionKind === 'none') {
       this.startComboAttack();
     } else if (
@@ -193,10 +208,12 @@ export class PlayerController {
     this.hitTriggered = false;
     this.queuedCombo = false;
     this.comboResetTimer = 1.1;
+    sound.playSlash(kind === 'combo3' ? 0.85 : 1 + this.comboStep * 0.12);
   }
 
-  triggerShurikenThrow(onHit: ShurikenHitCallback): boolean {
+  triggerShurikenThrow(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
     if (this.cdShuriken > 0) return false;
+    if (targetPos) this.faceToward(targetPos);
     this.cdShuriken = this.maxCdShuriken;
     this.pendingShurikenCallback = onHit;
     this.actionKind = 'shuriken';
@@ -204,11 +221,13 @@ export class PlayerController {
     this.actionDuration = 0.28;
     this.hitTriggered = false;
     this.queuedCombo = false;
+    sound.playShuriken();
     return true;
   }
 
-  triggerSkillE(onHit: ShurikenHitCallback): boolean {
+  triggerSkillE(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
     if (this.cdSkillE > 0) return false;
+    if (targetPos) this.faceToward(targetPos);
     this.cdSkillE = this.maxCdSkillE;
     this.pendingShurikenCallback = onHit;
     this.actionKind = 'skillE';
@@ -216,6 +235,8 @@ export class PlayerController {
     this.actionDuration = 0.44;
     this.hitTriggered = false;
     this.queuedCombo = false;
+    sound.playSlash(0.75);
+    sound.playShuriken();
     return true;
   }
 
@@ -230,6 +251,7 @@ export class PlayerController {
     this.velY = 5.4;
     this.grounded = false;
     this.iFrameTimer = 0.75;
+    sound.playBurst();
     return true;
   }
 
@@ -245,6 +267,7 @@ export class PlayerController {
     } else {
       this.dashDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
     }
+    sound.playDash();
     vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x67e8f9, 12, 4.5);
     return true;
   }

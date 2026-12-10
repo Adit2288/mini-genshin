@@ -9,12 +9,19 @@ import { buildWorld, getRiverCenterZ, ISLAND_RADIUS } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
+import { sound } from './audio';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
 const worldUiLayer = document.getElementById('world-ui-layer') as HTMLElement;
+const lockReticleEl = document.getElementById('lock-reticle')!;
 const minimapCanvas = document.getElementById('minimap') as HTMLCanvasElement;
 const minimapCtx = minimapCanvas.getContext('2d')!;
+
+const waveBadgeEl = document.getElementById('wave-badge')!;
+const waveBannerEl = document.getElementById('wave-banner')!;
+const comboBadgeEl = document.getElementById('combo-badge')!;
+const comboCountEl = document.getElementById('combo-count')!;
 
 const bossBarEl = document.getElementById('boss-bar')!;
 const bossNameEl = document.getElementById('boss-name')!;
@@ -33,10 +40,10 @@ const cdDashEl = document.getElementById('cd-dash')!;
 const fpsBadgeEl = document.getElementById('fps-badge')!;
 const scoreBadgeEl = document.getElementById('score-badge')!;
 const btnTimeEl = document.getElementById('btn-time')!;
+const btnMuteEl = document.getElementById('btn-mute')!;
 const btnLoadVrm = document.getElementById('btn-load-vrm')!;
 const vrmFileInput = document.getElementById('vrm-file-input') as HTMLInputElement;
 
-// Renderer + Bloom Post-Processing tuned for smooth iGPU performance
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
@@ -56,9 +63,9 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.42, // subtle anime glow
+  0.42,
   0.38,
-  0.92  // only HDR bright energy/lanterns/slashes bloom
+  0.92
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -70,12 +77,30 @@ async function initGame(): Promise<void> {
   const world = buildWorld(scene);
   const vfx = new VfxSystem(scene, worldUiLayer);
   const player = new PlayerController(scene, assets);
-  const enemyMgr = new EnemyManager(scene, worldUiLayer, assets);
 
-  const onShurikenHit = (pos: THREE.Vector3, dmg: number) =>
-    enemyMgr.checkProjectileHit(pos, dmg, vfx);
+  let waveBannerTimer = 0;
+  let comboHits = 0;
+  let comboTimer = 0;
+  let lockedEnemyId: number | null = null;
 
-  // Camera Orbit State
+  const enemyMgr = new EnemyManager(scene, worldUiLayer, assets, (clearedWave) => {
+    player.heal(450, vfx);
+    waveBannerEl.textContent = `WAVE ${clearedWave} CLEARED! +450 HP`;
+    waveBannerEl.classList.remove('hidden');
+    waveBannerTimer = 2.2;
+  });
+
+  const registerComboHit = (): void => {
+    comboHits++;
+    comboTimer = 2.6;
+  };
+
+  const onShurikenHit = (pos: THREE.Vector3, dmg: number) => {
+    const hit = enemyMgr.checkProjectileHit(pos, dmg, vfx);
+    if (hit) registerComboHit();
+    return hit;
+  };
+
   let camYaw = 0.28;
   let camPitch = 0.34;
   let camDist = 7.6;
@@ -110,30 +135,50 @@ async function initGame(): Promise<void> {
     return moveVec;
   }
 
+  function getLockedPos(): THREE.Vector3 | null {
+    const target = enemyMgr.getEnemyById(lockedEnemyId);
+    if (!target) {
+      lockedEnemyId = null;
+      return null;
+    }
+    return target.position;
+  }
+
+  function toggleMute(): void {
+    const muted = sound.toggleMute();
+    btnMuteEl.textContent = muted ? '🔇' : '🔊';
+  }
+
   window.addEventListener('keydown', (e) => {
+    sound.unlock();
     const code = e.code;
     keys.add(code);
     if (code === 'Space') {
       e.preventDefault();
       player.jump();
+    } else if (code === 'Tab') {
+      e.preventDefault();
+      const next = enemyMgr.findNextLockTarget(player.position, lockedEnemyId);
+      lockedEnemyId = next ? next.id : null;
     } else if (code === 'KeyE') {
-      player.triggerSkillE(onShurikenHit);
+      player.triggerSkillE(onShurikenHit, getLockedPos());
     } else if (code === 'KeyQ') {
       if (player.triggerBurstQ()) shakeIntensity = 0.28;
     } else if (code === 'KeyF') {
-      player.triggerShurikenThrow(onShurikenHit);
+      player.triggerShurikenThrow(onShurikenHit, getLockedPos());
     } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
       player.triggerDash(computeCameraRelativeMove(), vfx);
     } else if (code === 'KeyJ') {
-      player.triggerBasicAttack();
+      player.triggerBasicAttack(getLockedPos());
     } else if (code === 'KeyT') {
       world.advanceTimePhase();
+    } else if (code === 'KeyM') {
+      toggleMute();
     }
   });
 
   window.addEventListener('keyup', (e) => keys.delete(e.code));
 
-  // Mouse drag to orbit, left click to slash, right click to throw shuriken
   let isDragging = false;
   let dragMoved = false;
   let lastMouseX = 0;
@@ -141,6 +186,13 @@ async function initGame(): Promise<void> {
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
+    sound.unlock();
+    if (e.button === 1) {
+      e.preventDefault();
+      const next = enemyMgr.findNextLockTarget(player.position, lockedEnemyId);
+      lockedEnemyId = next ? next.id : null;
+      return;
+    }
     isDragging = true;
     dragMoved = false;
     lastMouseX = e.clientX;
@@ -160,8 +212,8 @@ async function initGame(): Promise<void> {
 
   window.addEventListener('mouseup', (e) => {
     if (isDragging && !dragMoved) {
-      if (e.button === 0) player.triggerBasicAttack();
-      else if (e.button === 2) player.triggerShurikenThrow(onShurikenHit);
+      if (e.button === 0) player.triggerBasicAttack(getLockedPos());
+      else if (e.button === 2) player.triggerShurikenThrow(onShurikenHit, getLockedPos());
     }
     isDragging = false;
   });
@@ -174,8 +226,8 @@ async function initGame(): Promise<void> {
     { passive: true }
   );
 
-  // HUD Buttons
   btnTimeEl.addEventListener('click', () => world.advanceTimePhase());
+  btnMuteEl.addEventListener('click', toggleMute);
   btnLoadVrm.addEventListener('click', () => vrmFileInput.click());
   vrmFileInput.addEventListener('change', async () => {
     const file = vrmFileInput.files?.[0];
@@ -185,10 +237,10 @@ async function initGame(): Promise<void> {
   });
 
   document.getElementById('btn-skill-f')!.addEventListener('click', () =>
-    player.triggerShurikenThrow(onShurikenHit)
+    player.triggerShurikenThrow(onShurikenHit, getLockedPos())
   );
   document.getElementById('btn-skill-e')!.addEventListener('click', () =>
-    player.triggerSkillE(onShurikenHit)
+    player.triggerSkillE(onShurikenHit, getLockedPos())
   );
   document.getElementById('btn-skill-q')!.addEventListener('click', () => {
     if (player.triggerBurstQ()) shakeIntensity = 0.28;
@@ -222,7 +274,6 @@ async function initGame(): Promise<void> {
 
     minimapCtx.clearRect(0, 0, size, size);
 
-    // Island base circle shifted relative to player
     const islandCx = cx - player.position.x * scale;
     const islandCy = cy - player.position.z * scale;
     minimapCtx.save();
@@ -238,7 +289,6 @@ async function initGame(): Promise<void> {
     minimapCtx.lineWidth = 1.5;
     minimapCtx.stroke();
 
-    // River path on minimap
     minimapCtx.beginPath();
     for (let x = -ISLAND_RADIUS; x <= ISLAND_RADIUS; x += 2) {
       const mx = islandCx + x * scale;
@@ -251,18 +301,23 @@ async function initGame(): Promise<void> {
     minimapCtx.stroke();
     minimapCtx.restore();
 
-    // Enemies
     for (const e of enemyMgr.enemies) {
       const ex = cx + (e.position.x - player.position.x) * scale;
       const ey = cy + (e.position.z - player.position.z) * scale;
       if (Math.hypot(ex - cx, ey - cy) > size * 0.45) continue;
       minimapCtx.beginPath();
-      minimapCtx.arc(ex, ey, e.type === 'ultimate' ? 5.2 : e.type === 'regular' ? 3.8 : 3.0, 0, Math.PI * 2);
-      minimapCtx.fillStyle = e.type === 'ultimate' ? '#f43f5e' : e.type === 'regular' ? '#fb923c' : '#38bdf8';
+      minimapCtx.arc(
+        ex,
+        ey,
+        e.type === 'ultimate' ? 5.0 : e.type === 'regular' ? 3.8 : 3.0,
+        0,
+        Math.PI * 2
+      );
+      minimapCtx.fillStyle =
+        e.type === 'ultimate' ? '#f43f5e' : e.type === 'regular' ? '#fb923c' : '#38bdf8';
       minimapCtx.fill();
     }
 
-    // Camera FOV cone
     minimapCtx.save();
     minimapCtx.translate(cx, cy);
     minimapCtx.rotate(camYaw);
@@ -274,7 +329,6 @@ async function initGame(): Promise<void> {
     minimapCtx.fill();
     minimapCtx.restore();
 
-    // Player arrow
     minimapCtx.save();
     minimapCtx.translate(cx, cy);
     minimapCtx.rotate(-player.facingYaw + Math.PI);
@@ -289,6 +343,8 @@ async function initGame(): Promise<void> {
     minimapCtx.restore();
   }
 
+  const lockProj = new THREE.Vector3();
+
   function updateHud(): void {
     hpFillEl.style.width = `${(player.hp / player.maxHp) * 100}%`;
     hpTextEl.textContent = `HP: ${Math.round(player.hp)} / ${player.maxHp}`;
@@ -300,6 +356,14 @@ async function initGame(): Promise<void> {
     updateCooldownBadge(cdFEl, player.cdShuriken);
     updateCooldownBadge(cdDashEl, player.cdDash);
     scoreBadgeEl.textContent = `Defeated: ${enemyMgr.defeatedCount}`;
+    waveBadgeEl.textContent = `Wave ${enemyMgr.waveNumber} · Left: ${enemyMgr.enemies.length}`;
+
+    if (comboHits > 0) {
+      comboBadgeEl.classList.remove('hidden');
+      comboCountEl.textContent = `${comboHits}`;
+    } else {
+      comboBadgeEl.classList.add('hidden');
+    }
 
     const phase = world.getTimePhaseLabel();
     btnTimeEl.textContent =
@@ -314,6 +378,24 @@ async function initGame(): Promise<void> {
       bossPctEl.textContent = `${pct}%`;
     } else {
       bossBarEl.classList.add('hidden');
+    }
+
+    // Project lock-on reticle
+    const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
+    if (lockedTarget) {
+      lockProj.copy(lockedTarget.position);
+      lockProj.y += lockedTarget.type === 'slime' ? 0.65 : 1.15;
+      lockProj.project(camera);
+      if (lockProj.z <= 1) {
+        lockReticleEl.classList.remove('hidden');
+        lockReticleEl.style.left = `${(lockProj.x * 0.5 + 0.5) * window.innerWidth}px`;
+        lockReticleEl.style.top = `${(-lockProj.y * 0.5 + 0.5) * window.innerHeight}px`;
+      } else {
+        lockReticleEl.classList.add('hidden');
+      }
+    } else {
+      lockedEnemyId = null;
+      lockReticleEl.classList.add('hidden');
     }
 
     drawMinimap();
@@ -348,6 +430,16 @@ async function initGame(): Promise<void> {
     const dt = rawDt;
     elapsed += dt;
 
+    if (waveBannerTimer > 0) {
+      waveBannerTimer -= dt;
+      if (waveBannerTimer <= 0) waveBannerEl.classList.add('hidden');
+    }
+
+    if (comboTimer > 0) {
+      comboTimer -= dt;
+      if (comboTimer <= 0) comboHits = 0;
+    }
+
     world.update(dt, elapsed);
 
     const moveInput = computeCameraRelativeMove();
@@ -355,9 +447,22 @@ async function initGame(): Promise<void> {
     if (hitEvent) {
       const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
       if (landed > 0) {
+        registerComboHit();
         hitStopTimer = hitEvent.kind === 'burstQ' ? 0.055 : 0.032;
         shakeIntensity = Math.max(shakeIntensity, hitEvent.kind === 'burstQ' ? 0.24 : 0.11);
       }
+    }
+
+    // Gentle camera tracking toward locked target
+    const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
+    if (lockedTarget && !isDragging) {
+      const dx = lockedTarget.position.x - player.position.x;
+      const dz = lockedTarget.position.z - player.position.z;
+      const desiredYaw = Math.atan2(-dx, -dz);
+      let diff = desiredYaw - camYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      camYaw += diff * Math.min(1, dt * 3.5);
     }
 
     const horizDist = Math.cos(camPitch) * camDist;

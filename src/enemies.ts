@@ -5,6 +5,7 @@ import { createToonMaterial } from './toon';
 import { getGroundHeight, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
+import { sound } from './audio';
 
 export type EnemyType = 'slime' | 'regular' | 'ultimate';
 
@@ -41,23 +42,50 @@ export class EnemyManager {
   private nextId = 1;
   private projVec = new THREE.Vector3();
   private waveCooldown = 0;
-  private waveNumber = 1;
+  private waveClearedTriggered = false;
+  waveNumber = 1;
   private animTime = 0;
+  private onWaveCleared?: (clearedWave: number) => void;
 
-  constructor(scene: THREE.Scene, uiLayer: HTMLElement, assets: LoadedGameAssets) {
+  constructor(
+    scene: THREE.Scene,
+    uiLayer: HTMLElement,
+    assets: LoadedGameAssets,
+    onWaveCleared?: (clearedWave: number) => void
+  ) {
     this.scene = scene;
     this.uiLayer = uiLayer;
     this.assets = assets;
+    this.onWaveCleared = onWaveCleared;
     this.spawnWave(1);
   }
 
   private spawnWave(wave: number): void {
-    // Mix of Fresnel Hydro Slimes + regular_monster.glb + ultimate_monster.vrm boss!
     this.spawnSlime(-3.2, -3.2);
     this.spawnSlime(2.8, -3.8);
+    if (wave >= 2) this.spawnSlime(0, -6.5);
     this.spawnRegularMonster(-5.5, -7.2);
     this.spawnRegularMonster(5.8, -7.8);
+    if (wave >= 3) this.spawnRegularMonster(0.5, -13.5);
     this.spawnUltimateBoss(0.4, -10.5, wave);
+  }
+
+  findNextLockTarget(fromPos: THREE.Vector3, currentId: number | null): Enemy | null {
+    const alive = this.enemies.filter((e) => !e.dead);
+    if (alive.length === 0) return null;
+    alive.sort(
+      (a, b) => a.position.distanceToSquared(fromPos) - b.position.distanceToSquared(fromPos)
+    );
+    if (currentId === null) return alive[0];
+    const idx = alive.findIndex((e) => e.id === currentId);
+    if (idx === -1) return alive[0];
+    if (alive.length === 1) return null; // toggle off if only 1 enemy
+    return alive[(idx + 1) % alive.length];
+  }
+
+  getEnemyById(id: number | null): Enemy | null {
+    if (id === null) return null;
+    return this.enemies.find((e) => !e.dead && e.id === id) ?? null;
   }
 
   private createEnemyUi(enemy: Enemy): void {
@@ -178,8 +206,8 @@ export class EnemyManager {
     group.position.set(x, getGroundHeight(x, z), z);
 
     let vrmRef: VRM | undefined;
-    if (this.assets.ultimateMonsterVrm && wave === 1) {
-      // Primary boss uses loaded ultimate_monster.vrm (scaled slightly taller for boss presence)
+    if (this.assets.ultimateMonsterVrm) {
+      // Boss uses loaded ultimate_monster.vrm across waves
       vrmRef = this.assets.ultimateMonsterVrm;
       vrmRef.scene.scale.setScalar(1.25);
       group.add(vrmRef.scene);
@@ -308,6 +336,7 @@ export class EnemyManager {
     vfx: VfxSystem
   ): void {
     if (element !== 'electro' || enemy.aura !== 'hydro' || enemy.dead) return;
+    sound.playElectroCharged();
     vfx.spawnDamagePopup(
       enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0)),
       'ELECTRO-CHARGED!',
@@ -338,6 +367,7 @@ export class EnemyManager {
     if (enemy.dead) return;
     enemy.hp = Math.max(0, enemy.hp - amount);
     enemy.hitFlash = 0.16;
+    sound.playHit(popupKind === 'electro');
     vfx.spawnDamagePopup(enemy.position, `${amount}`, popupKind);
     vfx.spawnParticles(
       enemy.position.clone().add(new THREE.Vector3(0, 0.95, 0)),
@@ -373,9 +403,15 @@ export class EnemyManager {
     this.enemies = this.enemies.filter((e) => !e.dead);
 
     if (this.enemies.length === 0) {
+      if (!this.waveClearedTriggered) {
+        this.waveClearedTriggered = true;
+        sound.playWaveClear();
+        this.onWaveCleared?.(this.waveNumber);
+      }
       this.waveCooldown += dt;
-      if (this.waveCooldown >= 2.2) {
+      if (this.waveCooldown >= 2.4) {
         this.waveCooldown = 0;
+        this.waveClearedTriggered = false;
         this.waveNumber++;
         this.spawnWave(this.waveNumber);
       }

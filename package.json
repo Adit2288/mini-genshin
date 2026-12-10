@@ -1,6 +1,6 @@
 {
-  "name": "mini-genshin-3d",
-  "version": "1.0.0",
+  "name": "cronic-2.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

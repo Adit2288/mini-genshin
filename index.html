@@ -3,18 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mini-Genshin 3D — Cherry Blossom &amp; River Overhaul</title>
+    <title>Cronic 2.0 — Stylized 3D Action RPG</title>
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
 
-    <div id="loading-banner" class="loading-banner">Loading 3D Characters &amp; Weapons...</div>
+    <div id="loading-banner" class="loading-banner">Loading Cronic 2.0...</div>
 
     <div id="hud">
-      <!-- Top Left: Circular Radar Minimap -->
-      <div class="minimap-wrap">
-        <canvas id="minimap" width="136" height="136"></canvas>
-        <span class="minimap-north">N</span>
+      <!-- Top Left: Circular Radar Minimap + Version/Wave Progress -->
+      <div class="top-left-cluster">
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="136" height="136"></canvas>
+          <span class="minimap-north">N</span>
+        </div>
+        <div class="brand-progress">
+          <div class="brand-badge">CRONIC 2.0</div>
+          <div id="wave-badge" class="pill wave-pill">Wave 1 · Left: 5</div>
+        </div>
       </div>
 
       <!-- Top Center: Boss Bar -->
@@ -26,10 +32,13 @@
         </div>
       </div>
 
-      <!-- Top Right: Time of Day, Load VRM, FPS, Score -->
+      <!-- Top Right: Time of Day, Audio, Load VRM, FPS, Score -->
       <div class="top-right-panel">
         <button id="btn-time" class="pill action-pill" type="button" title="Switch Time (T)">
           ☀️ Day
+        </button>
+        <button id="btn-mute" class="pill action-pill" type="button" title="Toggle Sound (M)">
+          🔊
         </button>
         <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
           Load .VRM
@@ -39,8 +48,17 @@
         <div id="score-badge" class="pill">Defeated: 0</div>
       </div>
 
-      <!-- Floating 3D-projected Enemy HP Bars & Damage Popups -->
-      <div id="world-ui-layer"></div>
+      <!-- Floating 3D-projected Enemy HP Bars, Lock Reticle & Damage Popups -->
+      <div id="world-ui-layer">
+        <div id="lock-reticle" class="lock-reticle hidden"></div>
+      </div>
+
+      <!-- Combo Counter & Wave Clear Banner -->
+      <div id="combo-badge" class="combo-badge hidden">
+        <span id="combo-count">0</span>
+        <span class="combo-label">HIT COMBO</span>
+      </div>
+      <div id="wave-banner" class="wave-banner hidden">WAVE 1 CLEARED!</div>
 
       <!-- Bottom Center: Player HP & Stamina -->
       <div class="player-bars">
@@ -63,6 +81,7 @@
           <span><b>E</b> Skill</span>
           <span><b>Q</b> Burst</span>
           <span><b>Shift</b> Dash</span>
+          <span><b>Tab</b> Lock</span>
           <span><b>T</b> Day/Night</span>
         </div>
       </div>
