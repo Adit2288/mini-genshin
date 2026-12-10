@@ -33,6 +33,20 @@ interface LightningBolt {
   maxAge: number;
 }
 
+export interface ShurikenHitCallback {
+  (pos: THREE.Vector3, damage: number): boolean;
+}
+
+interface ShurikenProjectile {
+  mesh: THREE.Object3D;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  damage: number;
+  trailTimer: number;
+  onCheckHit: ShurikenHitCallback;
+}
+
 export type PopupKind = 'normal' | 'electro' | 'reaction' | 'player-hit';
 
 interface DamagePopup {
@@ -43,6 +57,51 @@ interface DamagePopup {
   riseSpeed: number;
 }
 
+/**
+ * Custom Fresnel rim-glow shader for Hydro Slimes (translucent blue-purple jelly).
+ */
+export function createFresnelSlimeMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uInnerColor: { value: new THREE.Color(0x0284c7) },
+      uRimColor: { value: new THREE.Color(0.95, 0.72, 1.85) }, // HDR boost for Bloom
+      uFlash: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      void main() {
+        vec3 p = position;
+        p.y += sin(uTime * 6.0 + p.x * 4.0 + p.z * 4.0) * 0.035;
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vViewPos = -mvPos.xyz;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uInnerColor;
+      uniform vec3 uRimColor;
+      uniform float uFlash;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      void main() {
+        vec3 N = normalize(vNormalView);
+        vec3 V = normalize(vViewPos);
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3);
+        vec3 col = mix(uInnerColor, uRimColor, fresnel);
+        col = mix(col, vec3(1.8, 1.8, 2.0), uFlash);
+        float alpha = mix(0.46, 0.94, fresnel);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
 export class VfxSystem {
   private scene: THREE.Scene;
   private uiLayer: HTMLElement;
@@ -50,6 +109,7 @@ export class VfxSystem {
   private particles: Particle[] = [];
   private rings: ShockRing[] = [];
   private bolts: LightningBolt[] = [];
+  private shurikens: ShurikenProjectile[] = [];
   private popups: DamagePopup[] = [];
   private projVec = new THREE.Vector3();
 
@@ -67,14 +127,16 @@ export class VfxSystem {
     duration = 0.24,
     reverse = false
   ): void {
-    const geo = new THREE.RingGeometry(radius * 0.45, radius, 28, 1, -Math.PI * 0.55, Math.PI * 1.15);
+    const geo = new THREE.RingGeometry(radius * 0.42, radius, 30, 1, -Math.PI * 0.55, Math.PI * 1.15);
     geo.rotateX(-Math.PI / 2);
 
+    // Slight HDR tint so UnrealBloomPass makes slashes glow cleanly
+    const brightColor = new THREE.Color(color).multiplyScalar(1.55);
     const mat = new THREE.MeshBasicMaterial({
       map: getSlashTexture(),
-      color,
+      color: brightColor,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false,
@@ -93,16 +155,65 @@ export class VfxSystem {
       mat,
       age: 0,
       maxAge: duration,
-      spinSpeed: reverse ? -4.5 : 4.5,
+      spinSpeed: reverse ? -4.8 : 4.8,
+    });
+  }
+
+  spawnShuriken(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    shurikenTemplate: THREE.Object3D | null,
+    damage: number,
+    onCheckHit: ShurikenHitCallback
+  ): void {
+    let mesh: THREE.Object3D;
+    if (shurikenTemplate) {
+      mesh = shurikenTemplate.clone();
+    } else {
+      mesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.24, 0),
+        new THREE.MeshBasicMaterial({ color: 0x67e8f9 })
+      );
+      mesh.scale.set(1, 0.2, 1);
+    }
+
+    // Add a subtle glowing core ring so thrown shurikens pop in flight
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.28, 16),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.5, 1.4, 2.0),
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    halo.rotation.x = -Math.PI / 2;
+    mesh.add(halo);
+
+    mesh.position.copy(origin);
+    mesh.position.y += 1.08;
+    this.scene.add(mesh);
+
+    this.shurikens.push({
+      mesh,
+      vel: dir.clone().normalize().multiplyScalar(19),
+      age: 0,
+      maxAge: 1.15,
+      damage,
+      trailTimer: 0,
+      onCheckHit,
     });
   }
 
   spawnParticles(origin: THREE.Vector3, color = 0x67e8f9, count = 12, speed = 5.5): void {
     const tex = getGlowTexture();
+    const hdrColor = new THREE.Color(color).multiplyScalar(1.4);
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
         map: tex,
-        color,
+        color: hdrColor,
         transparent: true,
         opacity: 1,
         blending: THREE.AdditiveBlending,
@@ -110,7 +221,7 @@ export class VfxSystem {
       });
       const sprite = new THREE.Sprite(mat);
       sprite.position.copy(origin);
-      const scale = 0.28 + Math.random() * 0.35;
+      const scale = 0.25 + Math.random() * 0.34;
       sprite.scale.setScalar(scale);
 
       const theta = Math.random() * Math.PI * 2;
@@ -124,7 +235,7 @@ export class VfxSystem {
         mat,
         vel,
         age: 0,
-        maxAge: 0.32 + Math.random() * 0.28,
+        maxAge: 0.3 + Math.random() * 0.28,
         startScale: scale,
       });
     }
@@ -134,9 +245,9 @@ export class VfxSystem {
     const geo = new THREE.RingGeometry(0.65, 1.0, 32);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
-      color,
+      color: new THREE.Color(color).multiplyScalar(1.45),
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       depthWrite: false,
@@ -163,7 +274,7 @@ export class VfxSystem {
     }
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     const mat = new THREE.LineBasicMaterial({
-      color,
+      color: new THREE.Color(color).multiplyScalar(1.6),
       transparent: true,
       opacity: 1,
       blending: THREE.AdditiveBlending,
@@ -194,6 +305,25 @@ export class VfxSystem {
   }
 
   update(dt: number, camera: THREE.Camera): void {
+    // Shurikens
+    for (let i = this.shurikens.length - 1; i >= 0; i--) {
+      const sh = this.shurikens[i];
+      sh.age += dt;
+      sh.mesh.position.addScaledVector(sh.vel, dt);
+      sh.mesh.rotation.y += 26 * dt;
+      sh.trailTimer += dt;
+      if (sh.trailTimer >= 0.04) {
+        sh.trailTimer = 0;
+        this.spawnParticles(sh.mesh.position, 0x38bdf8, 1, 1.4);
+      }
+
+      const hit = sh.onCheckHit(sh.mesh.position, sh.damage);
+      if (hit || sh.age >= sh.maxAge) {
+        this.scene.remove(sh.mesh);
+        this.shurikens.splice(i, 1);
+      }
+    }
+
     // Slash arcs
     for (let i = this.slashes.length - 1; i >= 0; i--) {
       const s = this.slashes[i];
@@ -206,9 +336,9 @@ export class VfxSystem {
         this.slashes.splice(i, 1);
       } else {
         s.mesh.rotateY(s.spinSpeed * dt);
-        const grow = 0.85 + t * 0.35;
+        const grow = 0.85 + t * 0.38;
         s.mesh.scale.set(grow, 1, grow);
-        s.mat.opacity = (1 - t) * 0.95;
+        s.mat.opacity = (1 - t) * 0.96;
       }
     }
 
@@ -242,7 +372,7 @@ export class VfxSystem {
       } else {
         const sc = 0.5 + t * r.maxRadius;
         r.mesh.scale.set(sc, 1, sc);
-        r.mat.opacity = (1 - t) * 0.9;
+        r.mat.opacity = (1 - t) * 0.92;
       }
     }
 
