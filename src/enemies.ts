@@ -1,10 +1,13 @@
 import * as THREE from 'three';
+import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import { LoadedGameAssets } from './assets';
 import { createToonMaterial } from './toon';
 import { getGroundHeight, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
-import { VfxSystem } from './vfx';
+import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
+import { sound } from './audio';
 
-export type EnemyType = 'slime' | 'guard';
+export type EnemyType = 'slime' | 'regular' | 'ultimate';
 
 export interface Enemy {
   id: number;
@@ -16,13 +19,13 @@ export interface Enemy {
   maxHp: number;
   radius: number;
   aura: 'hydro' | 'none';
-  auraTimer: number;
   hitFlash: number;
-  aiTimer: number;
   hopPhase: number;
   windupTimer: number;
   attackCooldown: number;
   telegraphRing?: THREE.Mesh;
+  slimeMat?: THREE.ShaderMaterial;
+  vrm?: VRM;
   hpBarEl: HTMLDivElement;
   hpFillEl: HTMLDivElement;
   auraBadgeEl: HTMLDivElement;
@@ -35,22 +38,54 @@ export class EnemyManager {
 
   private scene: THREE.Scene;
   private uiLayer: HTMLElement;
+  private assets: LoadedGameAssets;
   private nextId = 1;
   private projVec = new THREE.Vector3();
   private waveCooldown = 0;
+  private waveClearedTriggered = false;
+  waveNumber = 1;
+  private animTime = 0;
+  private onWaveCleared?: (clearedWave: number) => void;
 
-  constructor(scene: THREE.Scene, uiLayer: HTMLElement) {
+  constructor(
+    scene: THREE.Scene,
+    uiLayer: HTMLElement,
+    assets: LoadedGameAssets,
+    onWaveCleared?: (clearedWave: number) => void
+  ) {
     this.scene = scene;
     this.uiLayer = uiLayer;
-    this.spawnInitialEncounter();
+    this.assets = assets;
+    this.onWaveCleared = onWaveCleared;
+    this.spawnWave(1);
   }
 
-  private spawnInitialEncounter(): void {
-    // Positioned right ahead of the player spawn so the scene looks alive on load
-    this.spawnSlime(-2.1, -1.6);
-    this.spawnSlime(1.8, -2.4);
-    this.spawnSlime(-4.2, -4.6);
-    this.spawnGuard(3.2, -5.8);
+  private spawnWave(wave: number): void {
+    this.spawnSlime(-3.2, -3.2);
+    this.spawnSlime(2.8, -3.8);
+    if (wave >= 2) this.spawnSlime(0, -6.5);
+    this.spawnRegularMonster(-5.5, -7.2);
+    this.spawnRegularMonster(5.8, -7.8);
+    if (wave >= 3) this.spawnRegularMonster(0.5, -13.5);
+    this.spawnUltimateBoss(0.4, -10.5, wave);
+  }
+
+  findNextLockTarget(fromPos: THREE.Vector3, currentId: number | null): Enemy | null {
+    const alive = this.enemies.filter((e) => !e.dead);
+    if (alive.length === 0) return null;
+    alive.sort(
+      (a, b) => a.position.distanceToSquared(fromPos) - b.position.distanceToSquared(fromPos)
+    );
+    if (currentId === null) return alive[0];
+    const idx = alive.findIndex((e) => e.id === currentId);
+    if (idx === -1) return alive[0];
+    if (alive.length === 1) return null; // toggle off if only 1 enemy
+    return alive[(idx + 1) % alive.length];
+  }
+
+  getEnemyById(id: number | null): Enemy | null {
+    if (id === null) return null;
+    return this.enemies.find((e) => !e.dead && e.id === id) ?? null;
   }
 
   private createEnemyUi(enemy: Enemy): void {
@@ -73,31 +108,22 @@ export class EnemyManager {
 
   spawnSlime(x: number, z: number): void {
     const group = new THREE.Group();
-    const gy = getGroundHeight(x, z);
-    group.position.set(x, gy, z);
+    group.position.set(x, getGroundHeight(x, z), z);
 
-    const outerMat = new THREE.MeshPhongMaterial({
-      color: 0x38bdf8,
-      emissive: 0x4f46e5,
-      emissiveIntensity: 0.45,
-      transparent: true,
-      opacity: 0.84,
-      shininess: 90,
-    });
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.75, 16, 14), outerMat);
-    body.position.y = 0.65;
-    body.scale.set(1.08, 0.85, 1.08);
-    body.castShadow = true;
+    const slimeMat = createFresnelSlimeMaterial();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.76, 20, 16), slimeMat);
+    body.position.y = 0.64;
+    body.scale.set(1.08, 0.86, 1.08);
     group.add(body);
 
     const core = new THREE.Mesh(
-      new THREE.SphereGeometry(0.38, 10, 10),
-      new THREE.MeshBasicMaterial({ color: 0xa5f3fc })
+      new THREE.SphereGeometry(0.36, 12, 12),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.8, 1.5, 2.0) })
     );
     core.position.y = 0.62;
     group.add(core);
 
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.7, 2.0) });
     const eyeL = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.1, 4, 6), eyeMat);
     eyeL.position.set(-0.22, 0.72, 0.66);
     const eyeR = eyeL.clone();
@@ -116,12 +142,11 @@ export class EnemyManager {
       maxHp: 650,
       radius: 0.85,
       aura: 'hydro',
-      auraTimer: 999,
       hitFlash: 0,
-      aiTimer: Math.random() * 2,
       hopPhase: Math.random() * Math.PI * 2,
       windupTimer: 0,
-      attackCooldown: 1.5,
+      attackCooldown: 1.6,
+      slimeMat,
       hpBarEl: null!,
       hpFillEl: null!,
       auraBadgeEl: null!,
@@ -131,105 +156,41 @@ export class EnemyManager {
     this.enemies.push(enemy);
   }
 
-  spawnGuard(x: number, z: number): void {
+  spawnRegularMonster(x: number, z: number): void {
     const group = new THREE.Group();
-    const gy = getGroundHeight(x, z);
-    group.position.set(x, gy, z);
+    group.position.set(x, getGroundHeight(x, z), z);
 
-    const skinMat = createToonMaterial(0x52525b);
-    const furMat = createToonMaterial(0x78350f);
-    const maskMat = createToonMaterial(0xf8fafc);
-    const hornMat = createToonMaterial(0xe2e8f0);
-    const clubMat = createToonMaterial(0x854d0e);
+    if (this.assets.regularMonsterTemplate) {
+      const model = this.assets.regularMonsterTemplate.clone();
+      group.add(model);
+    } else {
+      const mesh = new THREE.Mesh(
+        new THREE.ConeGeometry(0.65, 1.9, 8),
+        createToonMaterial(0x6d28d9)
+      );
+      mesh.position.y = 0.95;
+      mesh.castShadow = true;
+      group.add(mesh);
+    }
 
-    // Legs
-    const legGeo = new THREE.CapsuleGeometry(0.14, 0.55, 4, 8);
-    const legL = new THREE.Mesh(legGeo, skinMat);
-    legL.position.set(-0.24, 0.45, 0);
-    legL.castShadow = true;
-    const legR = legL.clone();
-    legR.position.x = 0.24;
-    group.add(legL, legR);
-
-    // Muscular Torso + Fur Collar
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 1.0, 10), skinMat);
-    torso.position.y = 1.25;
-    torso.castShadow = true;
-    group.add(torso);
-
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.14, 7, 12), furMat);
-    collar.rotation.x = Math.PI / 2;
-    collar.position.y = 1.65;
-    group.add(collar);
-
-    // Masked Head + Horns
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), skinMat);
-    head.position.y = 1.98;
-    const mask = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.16), maskMat);
-    mask.position.set(0, 1.96, 0.22);
-    const visorL = new THREE.Mesh(
-      new THREE.SphereGeometry(0.055, 6, 6),
-      new THREE.MeshBasicMaterial({ color: 0xf97316 })
-    );
-    visorL.position.set(-0.1, 1.98, 0.3);
-    const visorR = visorL.clone();
-    visorR.position.x = 0.1;
-
-    const hornGeo = new THREE.ConeGeometry(0.08, 0.42, 6);
-    const hornL = new THREE.Mesh(hornGeo, hornMat);
-    hornL.position.set(-0.25, 2.22, 0.08);
-    hornL.rotation.z = 0.55;
-    const hornR = new THREE.Mesh(hornGeo, hornMat);
-    hornR.position.set(0.25, 2.22, 0.08);
-    hornR.rotation.z = -0.55;
-    group.add(head, mask, visorL, visorR, hornL, hornR);
-
-    // Arms + Spiked Wooden Club
-    const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.56, 4, 8), skinMat);
-    armL.position.set(-0.54, 1.28, 0.1);
-    armL.rotation.z = 0.25;
-    const armR = armL.clone();
-    armR.position.set(0.54, 1.32, 0.22);
-    armR.rotation.set(-0.7, 0, -0.2);
-
-    const club = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.06, 1.35, 8), clubMat);
-    club.position.set(0.62, 1.55, 0.72);
-    club.rotation.x = Math.PI * 0.35;
-    club.castShadow = true;
-    group.add(armL, armR, club);
-
-    // Attack Telegraph Ring on ground
-    const teleGeo = new THREE.RingGeometry(1.9, 2.2, 28);
-    teleGeo.rotateX(-Math.PI / 2);
-    const teleMat = new THREE.MeshBasicMaterial({
-      color: 0xf43f5e,
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const teleRing = new THREE.Mesh(teleGeo, teleMat);
-    teleRing.position.y = 0.08;
+    const teleRing = this.createTelegraphRing(1.8, 2.1, 0xf97316);
     group.add(teleRing);
-
     this.scene.add(group);
 
     const enemy: Enemy = {
       id: this.nextId++,
-      type: 'guard',
-      name: 'REMNANT GUARD',
+      type: 'regular',
+      name: 'Abyssal Stalker',
       group,
       position: group.position,
-      hp: 1650,
-      maxHp: 1650,
-      radius: 1.0,
+      hp: 1150,
+      maxHp: 1150,
+      radius: 0.95,
       aura: 'none',
-      auraTimer: 0,
       hitFlash: 0,
-      aiTimer: 0,
-      hopPhase: 0,
+      hopPhase: Math.random() * Math.PI * 2,
       windupTimer: 0,
-      attackCooldown: 1.6,
+      attackCooldown: 1.8,
       telegraphRing: teleRing,
       hpBarEl: null!,
       hpFillEl: null!,
@@ -238,6 +199,104 @@ export class EnemyManager {
     };
     this.createEnemyUi(enemy);
     this.enemies.push(enemy);
+  }
+
+  spawnUltimateBoss(x: number, z: number, wave: number): void {
+    const group = new THREE.Group();
+    group.position.set(x, getGroundHeight(x, z), z);
+
+    let vrmRef: VRM | undefined;
+    if (this.assets.ultimateMonsterVrm) {
+      // Boss uses loaded ultimate_monster.vrm across waves
+      vrmRef = this.assets.ultimateMonsterVrm;
+      vrmRef.scene.scale.setScalar(1.25);
+      group.add(vrmRef.scene);
+    } else if (this.assets.regularMonsterTemplate) {
+      const scaled = this.assets.regularMonsterTemplate.clone();
+      scaled.scale.setScalar(1.45);
+      group.add(scaled);
+    } else {
+      const fallback = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(1.15, 1),
+        createToonMaterial(0xbe123c, { emissive: 0x881337, emissiveIntensity: 0.4 })
+      );
+      fallback.position.y = 1.2;
+      group.add(fallback);
+    }
+
+    // Glowing boss aura ring
+    const auraRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.15, 1.38, 32),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(1.6, 0.35, 1.4),
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.y = 0.06;
+    group.add(auraRing);
+
+    const teleRing = this.createTelegraphRing(2.4, 2.8, 0xf43f5e);
+    group.add(teleRing);
+    this.scene.add(group);
+
+    const hpScaled = 2400 + (wave - 1) * 450;
+    const enemy: Enemy = {
+      id: this.nextId++,
+      type: 'ultimate',
+      name: 'REMNANT OVERLORD',
+      group,
+      position: group.position,
+      hp: hpScaled,
+      maxHp: hpScaled,
+      radius: 1.15,
+      aura: 'none',
+      hitFlash: 0,
+      hopPhase: 0,
+      windupTimer: 0,
+      attackCooldown: 1.8,
+      telegraphRing: teleRing,
+      vrm: vrmRef,
+      hpBarEl: null!,
+      hpFillEl: null!,
+      auraBadgeEl: null!,
+      dead: false,
+    };
+    this.createEnemyUi(enemy);
+    this.enemies.push(enemy);
+  }
+
+  private createTelegraphRing(inner: number, outer: number, color: number): THREE.Mesh {
+    const geo = new THREE.RingGeometry(inner, outer, 28);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(color).multiplyScalar(1.4),
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(geo, mat);
+    ring.position.y = 0.08;
+    return ring;
+  }
+
+  checkProjectileHit(pos: THREE.Vector3, damage: number, vfx: VfxSystem): boolean {
+    for (const enemy of this.enemies) {
+      if (enemy.dead) continue;
+      const dx = enemy.position.x - pos.x;
+      const dz = enemy.position.z - pos.z;
+      if (Math.hypot(dx, dz) <= enemy.radius + 0.55) {
+        this.damageEnemy(enemy, damage, 'electro', vfx);
+        this.tryTriggerReaction(enemy, 'electro', vfx);
+        return true;
+      }
+    }
+    return false;
   }
 
   applyPlayerHit(hit: ActiveHitEvent, vfx: VfxSystem): number {
@@ -259,40 +318,44 @@ export class EnemyManager {
       hitsLanded++;
       const dmg = Math.round(hit.damage * (0.94 + Math.random() * 0.14));
       this.damageEnemy(enemy, dmg, hit.element === 'electro' ? 'electro' : 'normal', vfx);
+      this.tryTriggerReaction(enemy, hit.element, vfx);
 
-      // Elemental Reaction: Hydro + Electro -> ELECTRO-CHARGED!
-      if (hit.element === 'electro' && enemy.aura === 'hydro') {
-        vfx.spawnDamagePopup(
-          enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0)),
-          'ELECTRO-CHARGED!',
-          'reaction'
-        );
-        const bonus = Math.round(240 + Math.random() * 60);
-        this.damageEnemy(enemy, bonus, 'electro', vfx);
-        vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0xd946ef, 14, 6.5);
-
-        // Chain lightning to another nearby enemy
-        for (const other of this.enemies) {
-          if (other.id !== enemy.id && !other.dead && other.position.distanceTo(enemy.position) < 7.5) {
-            vfx.spawnLightning(
-              enemy.position.clone().add(new THREE.Vector3(0, 0.8, 0)),
-              other.position.clone().add(new THREE.Vector3(0, 0.8, 0))
-            );
-            this.damageEnemy(other, 195, 'electro', vfx);
-            break;
-          }
-        }
-      }
-
-      // Knockback
       if (dist > 0.01) {
-        const kb = hit.kind === 'combo3' || hit.kind === 'burstQ' ? 1.05 : 0.4;
+        const kb = hit.kind === 'combo3' || hit.kind === 'burstQ' ? 1.05 : 0.42;
         toTarget.normalize();
         enemy.position.x += toTarget.x * kb;
         enemy.position.z += toTarget.z * kb;
       }
     }
     return hitsLanded;
+  }
+
+  private tryTriggerReaction(
+    enemy: Enemy,
+    element: 'physical' | 'electro',
+    vfx: VfxSystem
+  ): void {
+    if (element !== 'electro' || enemy.aura !== 'hydro' || enemy.dead) return;
+    sound.playElectroCharged();
+    vfx.spawnDamagePopup(
+      enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0)),
+      'ELECTRO-CHARGED!',
+      'reaction'
+    );
+    const bonus = Math.round(240 + Math.random() * 65);
+    this.damageEnemy(enemy, bonus, 'electro', vfx);
+    vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0xd946ef, 14, 6.5);
+
+    for (const other of this.enemies) {
+      if (other.id !== enemy.id && !other.dead && other.position.distanceTo(enemy.position) < 8.5) {
+        vfx.spawnLightning(
+          enemy.position.clone().add(new THREE.Vector3(0, 0.85, 0)),
+          other.position.clone().add(new THREE.Vector3(0, 0.85, 0))
+        );
+        this.damageEnemy(other, 205, 'electro', vfx);
+        break;
+      }
+    }
   }
 
   private damageEnemy(
@@ -303,10 +366,11 @@ export class EnemyManager {
   ): void {
     if (enemy.dead) return;
     enemy.hp = Math.max(0, enemy.hp - amount);
-    enemy.hitFlash = 0.14;
+    enemy.hitFlash = 0.16;
+    sound.playHit(popupKind === 'electro');
     vfx.spawnDamagePopup(enemy.position, `${amount}`, popupKind);
     vfx.spawnParticles(
-      enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)),
+      enemy.position.clone().add(new THREE.Vector3(0, 0.95, 0)),
       popupKind === 'electro' ? 0xc084fc : 0x67e8f9,
       8,
       5
@@ -315,24 +379,41 @@ export class EnemyManager {
     if (enemy.hp <= 0) {
       enemy.dead = true;
       this.defeatedCount++;
-      vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0x38bdf8, 20, 7);
+      vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x38bdf8, 22, 7.5);
+      if (enemy.vrm) {
+        // Keep ultimate_monster VRM instance reusable if waves respawn
+        enemy.group.remove(enemy.vrm.scene);
+      }
       this.scene.remove(enemy.group);
       enemy.hpBarEl.remove();
       enemy.auraBadgeEl.remove();
     }
   }
 
+  private lerpBossBone(vrm: VRM, name: VRMHumanBoneName, rx: number, ry: number, rz: number, k: number): void {
+    const b = vrm.humanoid.getNormalizedBoneNode(name);
+    if (!b) return;
+    b.rotation.x = THREE.MathUtils.lerp(b.rotation.x, rx, k);
+    b.rotation.y = THREE.MathUtils.lerp(b.rotation.y, ry, k);
+    b.rotation.z = THREE.MathUtils.lerp(b.rotation.z, rz, k);
+  }
+
   update(dt: number, player: PlayerController, camera: THREE.Camera, vfx: VfxSystem): void {
-    // Cleanup dead & check wave respawn
+    this.animTime += dt;
     this.enemies = this.enemies.filter((e) => !e.dead);
+
     if (this.enemies.length === 0) {
+      if (!this.waveClearedTriggered) {
+        this.waveClearedTriggered = true;
+        sound.playWaveClear();
+        this.onWaveCleared?.(this.waveNumber);
+      }
       this.waveCooldown += dt;
-      if (this.waveCooldown >= 2.2) {
+      if (this.waveCooldown >= 2.4) {
         this.waveCooldown = 0;
-        const angle = Math.random() * Math.PI * 2;
-        this.spawnSlime(Math.cos(angle) * 7, Math.sin(angle) * 7);
-        this.spawnSlime(Math.cos(angle + 1.2) * 8, Math.sin(angle + 1.2) * 8);
-        this.spawnGuard(Math.cos(angle + 2.5) * 9, Math.sin(angle + 2.5) * 9);
+        this.waveClearedTriggered = false;
+        this.waveNumber++;
+        this.spawnWave(this.waveNumber);
       }
     }
 
@@ -349,13 +430,12 @@ export class EnemyManager {
         e.group.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
       }
 
-      // Hit flash feedback
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
-        const s = 1 + e.hitFlash * 0.9;
-        e.group.scale.set(s, 1 / s, s);
-      } else {
-        e.group.scale.setScalar(1);
+      }
+      if (e.slimeMat) {
+        e.slimeMat.uniforms.uTime.value = this.animTime;
+        e.slimeMat.uniforms.uFlash.value = Math.max(0, e.hitFlash * 5);
       }
 
       e.attackCooldown = Math.max(0, e.attackCooldown - dt);
@@ -365,16 +445,17 @@ export class EnemyManager {
         const hop = Math.max(0, Math.sin(e.hopPhase));
         e.group.scale.set(1 + (1 - hop) * 0.14, 0.88 + hop * 0.24, 1 + (1 - hop) * 0.14);
 
-        if (dist < 16 && dist > 1.6) {
+        if (dist < 18 && dist > 1.6) {
           e.position.x += toPlayer.x * (1.8 + hop * 1.4) * dt;
           e.position.z += toPlayer.z * (1.8 + hop * 1.4) * dt;
-        } else if (dist <= 1.7 && e.attackCooldown <= 0) {
+        } else if (dist <= 1.75 && e.attackCooldown <= 0) {
           e.attackCooldown = 2.0;
-          player.takeDamage(95, vfx);
+          player.takeDamage(90, vfx);
         }
         e.position.y = getGroundHeight(e.position.x, e.position.z) + hop * 0.42;
-      } else {
-        // Remnant Guard AI with clear red telegraph before club slam
+      } else if (e.type === 'regular') {
+        e.hopPhase += dt * 5.0;
+        const moveBob = Math.sin(e.hopPhase) * 0.1;
         if (e.windupTimer > 0) {
           e.windupTimer -= dt;
           if (e.telegraphRing) {
@@ -384,34 +465,79 @@ export class EnemyManager {
             if (e.telegraphRing) {
               (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
             }
-            vfx.spawnShockwaveRing(e.position, 0xf97316, 2.5, 0.28);
-            if (dist < 2.65) {
-              player.takeDamage(210, vfx);
-            }
+            vfx.spawnShockwaveRing(e.position, 0xf97316, 2.4, 0.28);
+            if (dist < 2.55) player.takeDamage(165, vfx);
             e.attackCooldown = 2.1;
           }
-        } else if (dist < 17 && dist > 2.2) {
-          e.position.x += toPlayer.x * 2.8 * dt;
-          e.position.z += toPlayer.z * 2.8 * dt;
-        } else if (dist <= 2.35 && e.attackCooldown <= 0) {
-          e.windupTimer = 0.72;
+        } else if (dist < 20 && dist > 2.1) {
+          e.position.x += toPlayer.x * 2.9 * dt;
+          e.position.z += toPlayer.z * 2.9 * dt;
+        } else if (dist <= 2.25 && e.attackCooldown <= 0) {
+          e.windupTimer = 0.7;
+        }
+        e.position.y = getGroundHeight(e.position.x, e.position.z) + Math.max(0, moveBob);
+      } else {
+        // Ultimate Boss (ultimate_monster.vrm)
+        const isMoving = dist < 24 && dist > 2.5 && e.windupTimer <= 0;
+        if (e.windupTimer > 0) {
+          e.windupTimer -= dt;
+          if (e.telegraphRing) {
+            (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.85;
+          }
+          if (e.windupTimer <= 0) {
+            if (e.telegraphRing) {
+              (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+            }
+            vfx.spawnShockwaveRing(e.position, 0xf43f5e, 3.4, 0.35);
+            vfx.spawnParticles(e.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xfb7185, 16, 6);
+            if (dist < 3.25) player.takeDamage(240, vfx);
+            e.attackCooldown = 2.4;
+          }
+        } else if (isMoving) {
+          e.position.x += toPlayer.x * 2.5 * dt;
+          e.position.z += toPlayer.z * 2.5 * dt;
+        } else if (dist <= 2.65 && e.attackCooldown <= 0) {
+          e.windupTimer = 0.82;
         }
         e.position.y = getGroundHeight(e.position.x, e.position.z);
+
+        if (e.vrm) {
+          const s = Math.min(1, dt * 12);
+          if (e.windupTimer > 0) {
+            this.lerpBossBone(e.vrm, 'spine', -0.15, 0, 0, s);
+            this.lerpBossBone(e.vrm, 'leftUpperArm', -1.8, 0, 0.4, s);
+            this.lerpBossBone(e.vrm, 'rightUpperArm', -1.8, 0, -0.4, s);
+          } else if (isMoving) {
+            const sw = Math.sin(this.animTime * 6.5);
+            this.lerpBossBone(e.vrm, 'spine', 0.14, sw * 0.08, 0, s);
+            this.lerpBossBone(e.vrm, 'leftUpperLeg', -sw * 0.55, 0, 0, s);
+            this.lerpBossBone(e.vrm, 'rightUpperLeg', sw * 0.55, 0, 0, s);
+            this.lerpBossBone(e.vrm, 'leftLowerLeg', Math.max(0.05, sw * 0.6), 0, 0, s);
+            this.lerpBossBone(e.vrm, 'rightLowerLeg', Math.max(0.05, -sw * 0.6), 0, 0, s);
+            this.lerpBossBone(e.vrm, 'leftUpperArm', sw * 0.4, 0, 1.1, s);
+            this.lerpBossBone(e.vrm, 'rightUpperArm', -sw * 0.4, 0, -1.1, s);
+          } else {
+            this.lerpBossBone(e.vrm, 'spine', 0.04, 0, 0, s);
+            this.lerpBossBone(e.vrm, 'leftUpperArm', 0.1, 0, 1.2, s);
+            this.lerpBossBone(e.vrm, 'rightUpperArm', 0.1, 0, -1.2, s);
+            this.lerpBossBone(e.vrm, 'leftUpperLeg', 0, 0, 0, s);
+            this.lerpBossBone(e.vrm, 'rightUpperLeg', 0, 0, 0, s);
+          }
+          e.vrm.update(dt);
+        }
       }
 
-      // Keep inside island
       const r = Math.hypot(e.position.x, e.position.z);
-      if (r > ISLAND_RADIUS - 1.6) {
-        const k = (ISLAND_RADIUS - 1.6) / r;
+      if (r > ISLAND_RADIUS - 1.8) {
+        const k = (ISLAND_RADIUS - 1.8) / r;
         e.position.x *= k;
         e.position.z *= k;
       }
 
-      // Project floating enemy HP bar
       const headWorld = e.position.clone();
-      headWorld.y += e.type === 'guard' ? 2.55 : 1.45;
+      headWorld.y += e.type === 'ultimate' ? 2.5 : e.type === 'regular' ? 2.3 : 1.45;
       this.projVec.copy(headWorld).project(camera);
-      if (this.projVec.z > 1 || dist > 26) {
+      if (this.projVec.z > 1 || dist > 30) {
         e.hpBarEl.style.display = 'none';
         e.auraBadgeEl.style.display = 'none';
       } else {

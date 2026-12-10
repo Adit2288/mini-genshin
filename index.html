@@ -3,35 +3,62 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mini-Genshin 3D — Stylized Action RPG Prototype</title>
+    <title>Cronic 2.0 — Stylized 3D Action RPG</title>
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
 
+    <div id="loading-banner" class="loading-banner">Loading Cronic 2.0...</div>
+
     <div id="hud">
-      <!-- Top Left: Circular Radar Minimap -->
-      <div class="minimap-wrap">
-        <canvas id="minimap" width="136" height="136"></canvas>
-        <span class="minimap-north">N</span>
+      <!-- Top Left: Circular Radar Minimap + Version/Wave Progress -->
+      <div class="top-left-cluster">
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="136" height="136"></canvas>
+          <span class="minimap-north">N</span>
+        </div>
+        <div class="brand-progress">
+          <div class="brand-badge">CRONIC 2.0</div>
+          <div id="wave-badge" class="pill wave-pill">Wave 1 · Left: 5</div>
+        </div>
       </div>
 
-      <!-- Top Center: Target / Boss Bar -->
-      <div id="boss-bar" class="boss-bar">
-        <div id="boss-name" class="boss-name">REMNANT GUARD</div>
+      <!-- Top Center: Boss Bar -->
+      <div id="boss-bar" class="boss-bar hidden">
+        <div id="boss-name" class="boss-name">REMNANT OVERLORD</div>
         <div class="boss-track">
           <div id="boss-fill" class="boss-fill" style="width: 100%"></div>
           <span id="boss-pct" class="boss-pct">100%</span>
         </div>
       </div>
 
-      <!-- Top Right: FPS & Camera Hint -->
+      <!-- Top Right: Time of Day, Audio, Load VRM, FPS, Score -->
       <div class="top-right-panel">
+        <button id="btn-time" class="pill action-pill" type="button" title="Switch Time (T)">
+          ☀️ Day
+        </button>
+        <button id="btn-mute" class="pill action-pill" type="button" title="Toggle Sound (M)">
+          🔊
+        </button>
+        <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
+          Load .VRM
+        </button>
+        <input id="vrm-file-input" type="file" accept=".vrm" hidden />
         <div id="fps-badge" class="pill">60 FPS</div>
         <div id="score-badge" class="pill">Defeated: 0</div>
       </div>
 
-      <!-- Floating 3D-projected Enemy HP Bars & Damage Popups -->
-      <div id="world-ui-layer"></div>
+      <!-- Floating 3D-projected Enemy HP Bars, Lock Reticle & Damage Popups -->
+      <div id="world-ui-layer">
+        <div id="lock-reticle" class="lock-reticle hidden"></div>
+      </div>
+
+      <!-- Combo Counter & Wave Clear Banner -->
+      <div id="combo-badge" class="combo-badge hidden">
+        <span id="combo-count">0</span>
+        <span class="combo-label">HIT COMBO</span>
+      </div>
+      <div id="wave-banner" class="wave-banner hidden">WAVE 1 CLEARED!</div>
 
       <!-- Bottom Center: Player HP & Stamina -->
       <div class="player-bars">
@@ -49,17 +76,24 @@
         </div>
         <div class="controls-hint">
           <span><b>WASD</b> Move</span>
-          <span><b>Drag / Click</b> Orbit &amp; Slash</span>
-          <span><b>Space</b> Jump</span>
+          <span><b>Click/J</b> Katana</span>
+          <span><b>F/R-Click</b> Shuriken</span>
+          <span><b>E</b> Skill</span>
+          <span><b>Q</b> Burst</span>
           <span><b>Shift</b> Dash</span>
-          <span><b>E</b> Electro Slash</span>
-          <span><b>Q</b> Tempest Burst</span>
+          <span><b>Tab</b> Lock</span>
+          <span><b>T</b> Day/Night</span>
         </div>
       </div>
 
       <!-- Bottom Right: Skill Icons -->
       <div class="skills-dock">
-        <button id="btn-skill-e" class="skill-btn" type="button" title="Elemental Skill (E)">
+        <button id="btn-skill-f" class="skill-btn small" type="button" title="Throw Shuriken (F)">
+          <span class="skill-icon">✦</span>
+          <span id="cd-f" class="skill-cd hidden"></span>
+          <span class="skill-key">F</span>
+        </button>
+        <button id="btn-skill-e" class="skill-btn" type="button" title="Electro Shuriken Slash (E)">
           <span class="skill-icon">⚡</span>
           <span id="cd-e" class="skill-cd hidden"></span>
           <span class="skill-key">E</span>
@@ -69,7 +103,7 @@
           <span id="cd-dash" class="skill-cd hidden"></span>
           <span class="skill-key">Shift</span>
         </button>
-        <button id="btn-skill-q" class="skill-btn burst" type="button" title="Elemental Burst (Q)">
+        <button id="btn-skill-q" class="skill-btn burst" type="button" title="Tempest Burst (Q)">
           <span class="skill-icon">💠</span>
           <span id="cd-q" class="skill-cd hidden"></span>
           <span class="skill-key">Q</span>
