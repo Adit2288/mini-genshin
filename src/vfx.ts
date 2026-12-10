@@ -221,7 +221,7 @@ export class VfxSystem {
       });
       const sprite = new THREE.Sprite(mat);
       sprite.position.copy(origin);
-      const scale = 0.25 + Math.random() * 0.34;
+      const scale = 0.12 + Math.random() * 0.16;
       sprite.scale.setScalar(scale);
 
       const theta = Math.random() * Math.PI * 2;
@@ -291,9 +291,9 @@ export class VfxSystem {
     this.uiLayer.appendChild(el);
 
     const pos = worldPos.clone();
-    pos.x += (Math.random() - 0.5) * 0.7;
-    pos.y += 1.2 + Math.random() * 0.35;
-    pos.z += (Math.random() - 0.5) * 0.7;
+    pos.x += (Math.random() - 0.5) * 1.4;
+    pos.y += (kind === 'reaction' ? 1.85 : 1.25) + Math.random() * 0.45;
+    pos.z += (Math.random() - 0.5) * 1.2;
 
     this.popups.push({
       el,
