@@ -1,0 +1,169 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { PlayerController } from '../src/player';
+import { EnemyManager } from '../src/enemies';
+import { buildCharacterClips } from '../src/characterMotions';
+import { ATTACKS } from '../src/combat';
+import { getGroundHeight } from '../src/world';
+import { prepareKatana } from '../src/assets';
+
+// Preserve the real mesh, skin and VRM metadata. Texture decoding needs a browser,
+// so the CPU regression fixture substitutes plain materials only.
+function withoutTextures(path: string): ArrayBuffer {
+  const data = readFileSync(path); const size = data.readUInt32LE(12);
+  const doc = JSON.parse(data.subarray(20,20+size).toString());
+  const bin = data.subarray(28+size);
+  doc.images=[];doc.textures=[];doc.samplers=[];
+  doc.materials = (doc.materials ?? []).map((m:any) => ({name:m.name,pbrMetallicRoughness:{baseColorFactor:m.pbrMetallicRoughness?.baseColorFactor ?? [0.7,0.7,0.7,1]},doubleSided:true}));
+  if(doc.extensions?.VRM?.materialProperties) doc.extensions.VRM.materialProperties=doc.materials.map((m:any)=>({name:m.name,shader:'VRM_USE_GLTFSHADER',renderQueue:2000,floatProperties:{},vectorProperties:{},textureProperties:{},keywordMap:{},tagMap:{}}));
+  doc.extensionsUsed=(doc.extensionsUsed??[]).filter((e:string)=>!e.toLowerCase().includes('material'));
+  let json=Buffer.from(JSON.stringify(doc));json=Buffer.concat([json,Buffer.alloc((4-json.length%4)%4,32)]);
+  const head=Buffer.alloc(20);head.writeUInt32LE(0x46546c67);head.writeUInt32LE(2,4);head.writeUInt32LE(28+json.length+bin.length,8);head.writeUInt32LE(json.length,12);head.writeUInt32LE(0x4e4f534a,16);
+  const bh=Buffer.alloc(8);bh.writeUInt32LE(bin.length);bh.writeUInt32LE(0x004e4942,4);
+  return Uint8Array.from(Buffer.concat([head,json,bh,bin])).buffer;
+}
+const loader = new GLTFLoader();loader.register(p=>new VRMLoaderPlugin(p));
+const parsed = await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '');
+const vrm=parsed.userData.vrm;assert.ok(vrm);
+VRMUtils.rotateVRM0(vrm);
+const katana=(await loader.parseAsync(withoutTextures('public/assets/Katana by Pichuliru - 15A7InejC7.glb'),'')).scene;
+const box=new THREE.Box3().setFromObject(katana);const dims=box.getSize(new THREE.Vector3());
+console.log('Original katana dimensions:',dims.toArray());
+const assets:any={heroVrm:vrm,animSource:null,katanaTemplate:prepareKatana(katana),shurikenTemplate:null,ultimateMonsterVrm:null,regularMonsterTemplate:null,worldPack:{}};
+const scene=new THREE.Scene();const player:any=new PlayerController(scene,assets);
+const events:any[]=[];
+const vfx:any=new Proxy({}, {get:(_,key)=>key==='spawnShuriken'?(...args:any[])=>events.push({projectile:args[0].clone(),damage:args[3]}):()=>{}});
+const zero=new THREE.Vector3();
+function reset(){
+  player.cancelAttack();player.hurtTimer=0;player.deathTimer=0;player.landingTimer=0;player.dashTimer=0;player.bufferedCommand=null;
+  player.cdDash=0;player.cdShuriken=0;player.cdSkillE=0;player.cdBurstQ=0;player.iFrameTimer=0;player.comboStep=0;
+  player.stamina=100;player.hp=player.maxHp;player.horizontalVelocity.set(0,0,0);player.knockVelocity.set(0,0,0);player.velY=0;player.grounded=true;player.gliding=false;
+  player.position.set(12,getGroundHeight(12,18),18);player.facingYaw=0;player.group.rotation.y=0;events.length=0;
+}
+function step(seconds:number,dir=zero){const hits=[];for(let t=0;t<seconds-1e-8;t+=1/120){const hit=player.update(Math.min(1/120,seconds-t),dir,[],vfx);if(hit)hits.push(hit);}return hits;}
+
+test('every sword strike has its own motion, including articulated feet and fingers',()=>{
+ const clips=buildCharacterClips(vrm);
+ assert.notDeepEqual(clips.combo1.tracks[0].values,clips.combo2.tracks[0].values);
+ assert.notDeepEqual(clips.combo2.tracks[0].values,clips.combo3.tracks[0].values);
+ for(const bone of ['leftFoot','rightFoot','rightIndexProximal','rightThumbProximal']){
+  const node=vrm.humanoid.getNormalizedBoneNode(bone);assert.ok(node,bone);
+  assert.ok(clips.combo1.tracks.some(t=>t.name===`${node.uuid}.quaternion`),bone);
+ }
+ for(const clip of Object.values(clips))for(const track of clip.tracks){
+  assert.ok([...track.values].every(Number.isFinite));
+  if(track.name.endsWith('.quaternion'))for(let i=0;i<track.values.length;i+=4)assert.ok(Math.abs(Math.hypot(...track.values.slice(i,i+4))-1)<0.0001);
+ }
+});
+
+test('attacks emit once at their configured contact and end with matching clip time',()=>{
+ for(const kind of ['combo1','combo2','combo3','skillE','burstQ'] as const){
+  reset();player.startAction(kind);
+  assert.equal(step(ATTACKS[kind].duration*ATTACKS[kind].contact-0.02).length,0,kind);
+  const hits=step(0.03);assert.equal(hits.length,1,kind);assert.equal(hits[0].kind,kind);
+  assert.equal(step(ATTACKS[kind].duration).length,0,kind);assert.equal(player.actionKind,'none');
+ }
+});
+
+test('animation playback and combat markers share the same clock at different frame rates',()=>{
+ for (const dt of [1/30,1/60,1/120]) {
+  reset();player.startAction('combo2');let elapsed=0;let contact=-1;
+  while(elapsed<0.4){
+   const hit=player.update(dt,zero,[],vfx);elapsed+=dt;if(hit)contact=elapsed;
+   const action=player.actions.combo2;
+   assert.ok(Math.abs(action.time/action.getClip().duration - elapsed/ATTACKS.combo2.duration)<1e-5);
+  }
+  const expected=ATTACKS.combo2.duration*ATTACKS.combo2.contact;
+  assert.ok(contact>=expected-1e-6 && contact<=expected+dt+1e-6);
+ }
+});
+
+test('three buffered strikes advance the combo and have exactly three contacts',()=>{
+ reset();player.triggerBasicAttack();let hits=step(0.2);player.triggerBasicAttack();hits.push(...step(0.29));
+ assert.equal(player.actionKind,'combo2');hits.push(...step(0.2));player.triggerBasicAttack();hits.push(...step(1.5));
+ assert.deepEqual(hits.map(h=>h.kind),['combo1','combo2','combo3']);
+});
+
+test('dodge preserves early attack commitment and cancels recovery without ghost damage',()=>{
+ reset();player.triggerBasicAttack();assert.equal(player.triggerDash(new THREE.Vector3(1,0,0),vfx),false);
+ step(0.31);assert.equal(player.triggerDash(new THREE.Vector3(1,0,0),vfx),true);assert.equal(player.actionKind,'none');
+ assert.equal(step(0.6).length,0);assert.ok(player.position.x>12);
+});
+
+test('throw releases one projectile from its own animation at the release marker',()=>{
+ reset();player.triggerShurikenThrow(()=>false);step(0.24);assert.equal(events.length,0);
+ step(0.03);assert.equal(events.length,1);assert.equal(player.currentClipKey,'throw');step(0.8);assert.equal(events.length,1);
+});
+
+test('movement accelerates, stops, and runs equally fast diagonally',()=>{
+ reset();step(1/120,new THREE.Vector3(1,0,0));assert.ok(player.speed>0&&player.speed<1);
+ step(0.5,new THREE.Vector3(1,0,0));const straight=player.speed;assert.ok(straight<=5.2+1e-5);
+ step(0.3);assert.equal(player.speed,0);
+ reset();step(0.5,new THREE.Vector3(1,0,1));assert.ok(Math.abs(player.speed-straight)<1e-4);
+});
+
+test('hurt interrupts attacks, invulnerability rejects repeated damage, defeat delays respawn',()=>{
+ reset();player.triggerBasicAttack();assert.equal(player.takeDamage(100,vfx),true);assert.equal(player.actionKind,'none');
+ const hp=player.hp;assert.equal(player.takeDamage(100,vfx),false);assert.equal(player.hp,hp);assert.equal(step(0.6).length,0);
+ player.iFrameTimer=0;player.takeDamage(99999,vfx);assert.equal(player.hp,0);assert.equal(player.isDefeated,true);
+ player.triggerBasicAttack();assert.equal(step(2).length,0);assert.equal(player.hp,0);step(0.6);assert.equal(player.hp,player.maxHp);assert.equal(player.position.z,22);
+});
+
+test('enemy contacts respect elevation; boss poise permits a heavy stagger; knockback uses velocity',()=>{
+ reset();const manager:any=Object.create(EnemyManager.prototype);manager.enemies=[];
+ const e:any={id:1,type:'boss',dead:false,position:player.position.clone().add(new THREE.Vector3(0,0,1)),radius:1,state:'chase',attackCooldown:0,poise:0};
+ manager.enemies=[e];manager.damageEnemy=()=>{};manager.tryTriggerReaction=()=>{};manager.playEnemyClip=()=>{};
+ const hit:any={kind:'combo3',origin:player.position.clone(),forward:new THREE.Vector3(0,0,1),range:2,arcCos:0,damage:380,element:'physical'};
+ assert.equal(manager.applyPlayerHit({...hit,origin:hit.origin.clone().add(new THREE.Vector3(0,5,0))},vfx),0);
+ const pos=e.position.clone();assert.equal(manager.applyPlayerHit(hit,vfx),1);assert.ok(e.position.equals(pos));assert.ok(e.knockVelocity.length()>0);
+ assert.notEqual(e.state,'stagger');manager.applyPlayerHit(hit,vfx);assert.equal(e.state,'stagger');
+});
+
+test('feet remain grounded during idle and the sword grip extends away from the arm',()=>{
+ reset();step(0.3);
+ const feet=['leftFoot','rightFoot'].map(b=>vrm.humanoid.getNormalizedBoneNode(b).getWorldPosition(new THREE.Vector3()).y);
+ assert.ok(Math.abs(Math.min(...feet)-player.position.y-player.footRestHeight)<0.02);
+ const hand=vrm.humanoid.getNormalizedBoneNode('rightHand');
+ const lower=vrm.humanoid.getNormalizedBoneNode('rightLowerArm');
+ const h=hand.getWorldPosition(new THREE.Vector3());const direction=h.clone().sub(lower.getWorldPosition(new THREE.Vector3())).normalize();
+ const tip=player.weaponSocket.localToWorld(new THREE.Vector3(0,0.9,0)).sub(h).normalize();
+ assert.ok(tip.dot(direction)>0, 'blade must point away from the elbow');
+});
+
+test('real enemy manager preserves death animation and cleans defeated actors after their transition',async()=>{
+ const element=()=>({style:{},appendChild(){},remove(){},textContent:''});
+ (globalThis as any).document={createElement:element};
+ (globalThis as any).window={innerWidth:1280,innerHeight:720};
+ const legacy=await loader.parseAsync(withoutTextures('public/assets/anims-humanoid.glb'),'');
+ const enemyAssets={...assets,heroVrm:null,animSource:{root:legacy.scene,clips:legacy.animations}};
+ const manager=new EnemyManager(scene,element() as any,enemyAssets);
+ const hammer=manager.enemies.find(e=>e.type==='hammer')!;
+ assert.ok(hammer.actions?.hurt);assert.ok(hammer.actions?.stagger);
+ reset();player.position.copy(hammer.position).add(new THREE.Vector3(0,0,-1));
+ const hit:any={kind:'combo3',origin:player.position.clone(),forward:new THREE.Vector3(0,0,1),range:2,arcCos:0,damage:99999,element:'physical'};
+ manager.applyPlayerHit(hit,vfx);assert.equal(hammer.dead,true);assert.ok((hammer.deathTimer??0)>0);
+ manager.update(0.4,player,new THREE.PerspectiveCamera(),vfx);assert.ok(scene.getObjectById(hammer.group.id));
+ manager.update(0.5,player,new THREE.PerspectiveCamera(),vfx);assert.equal(scene.getObjectById(hammer.group.id),undefined);
+ manager.resolveCollisions(player,[]);
+ assert.ok(manager.enemies.every(e=>e.position.toArray().every(Number.isFinite)));
+ delete (globalThis as any).document;delete (globalThis as any).window;
+});
+
+if(process.env.EXPORT_POSES){
+ mkdirSync('verification',{recursive:true});
+ const clips=buildCharacterClips(vrm);
+ for(const [key,time] of [['idle',0.2],['combo1',0.19],['combo2',0.25],['combo3',1],['throw',0.25],['glide',0.5],['hurt',0.07]] as const){
+  reset();player.position.set(0,0,0);player.group.rotation.set(0,0,0);player.mixer.stopAllAction();
+  const action=player.mixer.clipAction(clips[key]);action.reset().setLoop(THREE.LoopOnce,1).play();player.mixer.setTime(time);player.groundFeet();vrm.update(0);scene.updateMatrixWorld(true);
+  const meshes:any[]=[];
+  vrm.scene.traverse((o:any)=>{if(!o.isMesh)return;const verts=[];const pos=o.geometry.attributes.position;const v=new THREE.Vector3();
+   for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);if(o.isSkinnedMesh)o.applyBoneTransform(i,v);v.applyMatrix4(o.matrixWorld);verts.push(v.toArray());}
+   meshes.push({name:o.name,verts,indices:o.geometry.index?Array.from(o.geometry.index.array):Array.from({length:pos.count},(_,i)=>i),groups:o.geometry.groups});
+  });
+  writeFileSync(`verification/${key}.json`,JSON.stringify(meshes));
+ }
+}

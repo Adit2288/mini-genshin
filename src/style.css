@@ -113,6 +113,41 @@ body {
   color: #fef08a;
 }
 
+.quest-pill {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.64);
+  border-left: 3px solid #facc15;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+  text-shadow: 0 1px 2px #000;
+}
+
+.help-card {
+  position: absolute;
+  top: 58px;
+  right: 20px;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 6px 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(103, 232, 249, 0.45);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  z-index: 15;
+}
+
+.help-card.hidden {
+  display: none;
+}
+
+.help-card b {
+  color: #67e8f9;
+}
+
 /* Top Center Boss Bar */
 .boss-bar {
   position: absolute;

@@ -24,3 +24,7 @@ Thumbs.db
 public/assets/*.vrm
 !public/assets/vita-hero.vrm
 !public/assets/shibu-boss.vrm
+
+# Local validation outputs
+.test-build/
+verification/

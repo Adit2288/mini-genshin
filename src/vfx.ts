@@ -47,6 +47,15 @@ interface ShurikenProjectile {
   onCheckHit: ShurikenHitCallback;
 }
 
+interface EnemyOrb {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  damage: number;
+  onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean;
+}
+
 export type PopupKind = 'normal' | 'electro' | 'reaction' | 'player-hit';
 
 interface DamagePopup {
@@ -110,6 +119,7 @@ export class VfxSystem {
   private rings: ShockRing[] = [];
   private bolts: LightningBolt[] = [];
   private shurikens: ShurikenProjectile[] = [];
+  private enemyOrbs: EnemyOrb[] = [];
   private popups: DamagePopup[] = [];
   private projVec = new THREE.Vector3();
 
@@ -304,7 +314,45 @@ export class VfxSystem {
     });
   }
 
+  spawnEnemyOrb(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    color: number,
+    damage: number,
+    onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean
+  ): void {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 10),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.55) })
+    );
+    mesh.position.copy(origin);
+    mesh.position.y += 0.9;
+    this.scene.add(mesh);
+    this.enemyOrbs.push({
+      mesh,
+      vel: dir.clone().normalize().multiplyScalar(11.5),
+      age: 0,
+      maxAge: 2.2,
+      damage,
+      onCheckHitPlayer,
+    });
+  }
+
   update(dt: number, camera: THREE.Camera): void {
+    // Enemy Orbs
+    for (let i = this.enemyOrbs.length - 1; i >= 0; i--) {
+      const orb = this.enemyOrbs[i];
+      orb.age += dt;
+      orb.mesh.position.addScaledVector(orb.vel, dt);
+      const hit = orb.onCheckHitPlayer(orb.mesh.position, orb.damage);
+      if (hit || orb.age >= orb.maxAge) {
+        if (hit) this.spawnParticles(orb.mesh.position, 0x38bdf8, 8, 4);
+        this.scene.remove(orb.mesh);
+        orb.mesh.geometry.dispose();
+        (orb.mesh.material as THREE.Material).dispose();
+        this.enemyOrbs.splice(i, 1);
+      }
+    }
     // Shurikens
     for (let i = this.shurikens.length - 1; i >= 0; i--) {
       const sh = this.shurikens[i];
