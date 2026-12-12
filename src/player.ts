@@ -1,12 +1,15 @@
 import * as THREE from 'three';
-import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
+import { buildCharacterClips, LOOPING_MOTIONS, MotionKey } from './characterMotions';
+import { ATTACKS, approach, canCancel, DASH_DURATION, INPUT_BUFFER } from './combat';
+import type { AttackKind } from './combat';
+export type { AttackKind } from './combat';
 import { createToonMaterial } from './toon';
 import { getGroundHeight, ISLAND_RADIUS, Obstacle } from './world';
 import { ShurikenHitCallback, VfxSystem } from './vfx';
 import { sound } from './audio';
 
-export type AttackKind = 'combo1' | 'combo2' | 'combo3' | 'shuriken' | 'skillE' | 'burstQ';
 
 export interface ActiveHitEvent {
   kind: AttackKind;
@@ -18,6 +21,8 @@ export interface ActiveHitEvent {
   element: 'physical' | 'electro';
 }
 
+type ClipKey = MotionKey;
+
 export class PlayerController {
   readonly group = new THREE.Group();
   readonly position = this.group.position;
@@ -26,6 +31,7 @@ export class PlayerController {
   maxHp = 2350;
   stamina = 100;
   maxStamina = 100;
+  gliding = false;
 
   cdSkillE = 0;
   readonly maxCdSkillE = 4.0;
@@ -43,14 +49,47 @@ export class PlayerController {
   private grounded = true;
   private animTime = 0;
 
-  // VRM hero + weapon templates
+  // VRM + real retargeted AnimationMixer
   private vrm: VRM | null = null;
+  private mixer: THREE.AnimationMixer | null = null;
+  private actions: Partial<Record<ClipKey, THREE.AnimationAction>> = {};
+  private currentClipKey: ClipKey | null = null;
+  private horizontalVelocity = new THREE.Vector3();
+  private knockVelocity = new THREE.Vector3();
+  private hurtTimer = 0;
+  private deathTimer = 0;
+  private landingTimer = 0;
+  private bufferedCommand: (() => void) | null = null;
+  private bufferTimer = 0;
+  private weaponSocket = new THREE.Group();
+  private turnLean = 0;
+  private footRestHeight = 0.07;
+
+  get isDefeated(): boolean { return this.deathTimer > 0; }
+  get speed(): number { return this.horizontalVelocity.length(); }
+  get combatState(): string {
+    return this.isDefeated ? 'defeated' : this.hurtTimer > 0 ? 'hurt' : this.dashTimer > 0 ? 'dodge' : this.actionKind;
+  }
+
+  private buffer(command: () => void): void {
+    this.bufferedCommand = command;
+    this.bufferTimer = INPUT_BUFFER;
+  }
+
+  private cancelAttack(): void {
+    this.actionKind = 'none';
+    this.actionTimer = 0;
+    this.queuedCombo = false;
+    this.pendingShurikenCallback = null;
+  }
+
   private fallbackRig = new THREE.Group();
+  private gliderMesh = new THREE.Group();
   private katanaTemplate: THREE.Object3D | null;
   private shurikenTemplate: THREE.Object3D | null;
   private attachedKatana: THREE.Object3D | null = null;
 
-  // Fallback rig pivots (used only if no VRM is loaded)
+  // Fallback rig pivots (only if no VRM)
   private fbBody = new THREE.Group();
   private fbLeftArm = new THREE.Group();
   private fbRightArm = new THREE.Group();
@@ -67,7 +106,6 @@ export class PlayerController {
   private comboResetTimer = 0;
   private dashTimer = 0;
   private dashDir = new THREE.Vector3();
-
   private pendingShurikenCallback: ShurikenHitCallback | null = null;
 
   constructor(scene: THREE.Scene, assets: LoadedGameAssets) {
@@ -75,13 +113,16 @@ export class PlayerController {
     this.shurikenTemplate = assets.shurikenTemplate;
 
     this.buildFallbackRig();
+    this.buildWindGlider();
     this.group.add(this.fallbackRig);
+    this.group.add(this.gliderMesh);
 
     if (assets.heroVrm) {
       this.setHeroVrm(assets.heroVrm);
     }
 
-    this.position.set(0, getGroundHeight(0, 7.5), 7.5);
+    // Spawn on peaceful Cherry Blossom Hill Overlook facing down toward the bridge & ruins
+    this.position.set(0, getGroundHeight(0, 22), 22);
     this.facingYaw = Math.PI;
     this.group.rotation.y = this.facingYaw;
     scene.add(this.group);
@@ -89,6 +130,8 @@ export class PlayerController {
 
   setHeroVrm(vrm: VRM): void {
     if (this.vrm) {
+      this.mixer?.stopAllAction();
+      this.weaponSocket.removeFromParent();
       this.group.remove(this.vrm.scene);
     }
     this.vrm = vrm;
@@ -96,30 +139,123 @@ export class PlayerController {
     vrm.scene.position.set(0, 0, 0);
     this.group.add(vrm.scene);
 
-    // Attach Katana to rightHand bone
+    // Attach normalizedHumanBonesRoot so attached weapons & AnimationMixer run in scene graph
+    if (vrm.humanoid.normalizedHumanBonesRoot.parent !== vrm.scene) {
+      vrm.scene.add(vrm.humanoid.normalizedHumanBonesRoot);
+    }
+    this.group.updateMatrixWorld(true);
+    const foot = vrm.humanoid.getNormalizedBoneNode('leftFoot');
+    if (foot) this.footRestHeight = foot.getWorldPosition(new THREE.Vector3()).y - this.position.y;
+
+    // Attach Katana cleanly to rightHand bone
     if (this.attachedKatana && this.attachedKatana.parent) {
       this.attachedKatana.parent.remove(this.attachedKatana);
     }
     const rightHand = vrm.humanoid.getNormalizedBoneNode('rightHand');
     if (rightHand) {
       this.attachedKatana = this.createKatanaMesh();
-      this.attachedKatana.rotation.set(0, 0, Math.PI / 2);
-      this.attachedKatana.position.set(-0.04, 0, 0.02);
-      rightHand.add(this.attachedKatana);
+      // A separate socket makes grip correction independent of animation tracks.
+      this.weaponSocket = new THREE.Group();
+      this.weaponSocket.name = 'KatanaGrip';
+      this.weaponSocket.rotation.set(0, 0, -Math.PI / 2);
+      this.weaponSocket.position.set(-0.035, -0.015, 0.015);
+      this.weaponSocket.add(this.attachedKatana);
+      rightHand.add(this.weaponSocket);
+    }
+
+    // Bind licensed sword clips and supplemental authored poses to this VRM rig.
+    this.mixer = new THREE.AnimationMixer(vrm.humanoid.normalizedHumanBonesRoot);
+    this.actions = {};
+    this.currentClipKey = null;
+
+    {
+      const clips = buildCharacterClips(vrm);
+      (Object.keys(clips) as ClipKey[]).forEach((key) => {
+        const action = this.mixer!.clipAction(clips[key]);
+        if (!LOOPING_MOTIONS.has(key)) {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = true;
+        }
+        this.actions[key] = action;
+      });
+      this.playClip('idle', 0);
     }
   }
 
-  private createKatanaMesh(): THREE.Object3D {
-    if (this.katanaTemplate) {
-      const k = this.katanaTemplate.clone();
-      return k;
+  private playClip(key: ClipKey, fadeSec = 0.14, timeScale = 1, restart = false): void {
+    if (!this.mixer) return;
+    const next = this.actions[key];
+    if (!next) return;
+    if (this.currentClipKey === key && !restart) {
+      next.setEffectiveTimeScale(timeScale);
+      return;
     }
+    const prev = this.currentClipKey ? this.actions[this.currentClipKey] : undefined;
+    next.reset().setEffectiveTimeScale(timeScale).setEffectiveWeight(1).play();
+    // Do not warp clip time: contact markers must stay aligned to the game timer.
+    if (prev && prev !== next) next.crossFadeFrom(prev, fadeSec, false);
+    this.currentClipKey = key;
+  }
+
+  private startAction(kind: AttackKind): void {
+    const spec = ATTACKS[kind];
+    this.actionKind = kind;
+    this.actionTimer = 0;
+    this.actionDuration = spec.duration;
+    this.hitTriggered = false;
+    this.queuedCombo = false;
+    this.gliding = false;
+    const clip = this.actions[spec.clip];
+    this.playClip(spec.clip, 0.07, clip ? clip.getClip().duration / spec.duration : 1, true);
+  }
+
+  private canStartAction(): boolean {
+    return !this.isDefeated && this.hurtTimer <= 0 && this.dashTimer <= 0 && this.grounded && canCancel(this.actionKind, this.actionTimer);
+  }
+
+  private projectileOrigin(): THREE.Vector3 {
+    const hand = this.vrm?.humanoid.getNormalizedBoneNode('leftHand');
+    if (hand) {
+      this.group.updateMatrixWorld(true);
+      // VfxSystem adds its standard 1.08m launch height.
+      const origin = hand.getWorldPosition(new THREE.Vector3());
+      origin.y -= 1.08;
+      return origin;
+    }
+    return this.position.clone();
+  }
+
+  private createKatanaMesh(): THREE.Object3D {
+    if (this.katanaTemplate) return this.katanaTemplate.clone();
     const mesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.02, 0.03, 1.1, 8),
       createToonMaterial(0x67e8f9, { emissive: 0x06b6d4, emissiveIntensity: 0.7 })
     );
     mesh.position.y = 0.5;
     return mesh;
+  }
+
+  private buildWindGlider(): void {
+    const wingMat = createToonMaterial(0xe0f2fe, {
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const frameMat = createToonMaterial(0x0f766e);
+    const wingGeo = new THREE.BoxGeometry(1.15, 0.04, 0.65);
+    const wingL = new THREE.Mesh(wingGeo, wingMat);
+    wingL.position.set(-0.68, 1.48, -0.25);
+    wingL.rotation.z = 0.18;
+    wingL.rotation.y = 0.2;
+    const wingR = new THREE.Mesh(wingGeo, wingMat);
+    wingR.position.set(0.68, 1.48, -0.25);
+    wingR.rotation.z = -0.18;
+    wingR.rotation.y = -0.2;
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.6), frameMat);
+    spine.position.set(0, 1.48, -0.25);
+
+    this.gliderMesh.add(wingL, wingR, spine);
+    this.gliderMesh.visible = false;
   }
 
   private buildFallbackRig(): void {
@@ -161,18 +297,6 @@ export class PlayerController {
     this.fbBody.add(this.fbLeftArm, this.fbRightArm, this.fbLeftLeg, this.fbRightLeg);
   }
 
-  private bone(name: VRMHumanBoneName): THREE.Object3D | null {
-    return this.vrm?.humanoid.getNormalizedBoneNode(name) ?? null;
-  }
-
-  private lerpBone(name: VRMHumanBoneName, rx: number, ry: number, rz: number, speed: number): void {
-    const b = this.bone(name);
-    if (!b) return;
-    b.rotation.x = THREE.MathUtils.lerp(b.rotation.x, rx, speed);
-    b.rotation.y = THREE.MathUtils.lerp(b.rotation.y, ry, speed);
-    b.rotation.z = THREE.MathUtils.lerp(b.rotation.z, rz, speed);
-  }
-
   faceToward(targetPos: THREE.Vector3): void {
     const dx = targetPos.x - this.position.x;
     const dz = targetPos.z - this.position.z;
@@ -182,85 +306,87 @@ export class PlayerController {
   }
 
   heal(amount: number, vfx: VfxSystem): void {
+    if (this.isDefeated) return;
     this.hp = Math.min(this.maxHp, this.hp + amount);
     vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0x4ade80, 14, 4.5);
   }
 
   triggerBasicAttack(targetPos?: THREE.Vector3 | null): void {
-    if (targetPos) this.faceToward(targetPos);
-    if (this.actionKind === 'none') {
-      this.startComboAttack();
-    } else if (
-      (this.actionKind === 'combo1' || this.actionKind === 'combo2') &&
-      this.actionTimer > this.actionDuration * 0.34
-    ) {
-      this.queuedCombo = true;
+    if (this.isDefeated) return;
+    if (this.actionKind === 'combo1' || this.actionKind === 'combo2') {
+      if (this.actionTimer >= this.actionDuration * 0.28) this.queuedCombo = true;
+      return;
     }
+    if (!this.canStartAction()) {
+      const target = targetPos?.clone();
+      this.buffer(() => this.triggerBasicAttack(target));
+      return;
+    }
+    if (targetPos) this.faceToward(targetPos);
+    this.startComboAttack();
   }
 
   private startComboAttack(): void {
     this.comboStep = (this.comboStep % 3) + 1;
-    const kind: AttackKind =
-      this.comboStep === 1 ? 'combo1' : this.comboStep === 2 ? 'combo2' : 'combo3';
-    this.actionKind = kind;
-    this.actionTimer = 0;
-    this.actionDuration = kind === 'combo3' ? 0.42 : 0.3;
-    this.hitTriggered = false;
-    this.queuedCombo = false;
-    this.comboResetTimer = 1.1;
-    sound.playSlash(kind === 'combo3' ? 0.85 : 1 + this.comboStep * 0.12);
+    this.comboResetTimer = 0.9;
+    this.startAction(`combo${this.comboStep}` as AttackKind);
   }
 
   triggerShurikenThrow(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
-    if (this.cdShuriken > 0) return false;
+    if (this.cdShuriken > 0 || this.isDefeated) return false;
+    if (!this.canStartAction()) {
+      const target = targetPos?.clone();
+      this.buffer(() => this.triggerShurikenThrow(onHit, target));
+      return false;
+    }
     if (targetPos) this.faceToward(targetPos);
     this.cdShuriken = this.maxCdShuriken;
     this.pendingShurikenCallback = onHit;
-    this.actionKind = 'shuriken';
-    this.actionTimer = 0;
-    this.actionDuration = 0.28;
-    this.hitTriggered = false;
-    this.queuedCombo = false;
-    sound.playShuriken();
+    this.startAction('shuriken');
     return true;
   }
 
   triggerSkillE(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
-    if (this.cdSkillE > 0) return false;
+    if (this.cdSkillE > 0 || this.isDefeated) return false;
+    if (!this.canStartAction()) {
+      const target = targetPos?.clone();
+      this.buffer(() => this.triggerSkillE(onHit, target));
+      return false;
+    }
     if (targetPos) this.faceToward(targetPos);
     this.cdSkillE = this.maxCdSkillE;
     this.pendingShurikenCallback = onHit;
-    this.actionKind = 'skillE';
-    this.actionTimer = 0;
-    this.actionDuration = 0.44;
-    this.hitTriggered = false;
-    this.queuedCombo = false;
-    sound.playSlash(0.75);
-    sound.playShuriken();
+    this.startAction('skillE');
     return true;
   }
 
   triggerBurstQ(): boolean {
-    if (this.cdBurstQ > 0) return false;
+    if (this.cdBurstQ > 0 || this.isDefeated) return false;
+    if (!this.canStartAction()) {
+      this.buffer(() => this.triggerBurstQ());
+      return false;
+    }
     this.cdBurstQ = this.maxCdBurstQ;
-    this.actionKind = 'burstQ';
-    this.actionTimer = 0;
-    this.actionDuration = 0.65;
-    this.hitTriggered = false;
-    this.queuedCombo = false;
-    this.velY = 5.4;
-    this.grounded = false;
-    this.iFrameTimer = 0.75;
-    sound.playBurst();
+    this.startAction('burstQ');
+    this.iFrameTimer = 0.7;
     return true;
   }
 
   triggerDash(moveDir: THREE.Vector3, vfx: VfxSystem): boolean {
-    if (this.cdDash > 0 || this.stamina < 20) return false;
+    if (this.cdDash > 0 || this.stamina < 22 || this.isDefeated || this.hurtTimer > 0) return false;
+    if (!canCancel(this.actionKind, this.actionTimer)) {
+      const direction = moveDir.clone();
+      this.buffer(() => this.triggerDash(direction, vfx));
+      return false;
+    }
+    this.cancelAttack();
+    this.bufferedCommand = null;
+    this.horizontalVelocity.set(0, 0, 0);
+    this.gliding = false;
     this.cdDash = this.maxCdDash;
     this.stamina = Math.max(0, this.stamina - 22);
-    this.dashTimer = 0.22;
-    this.iFrameTimer = 0.32;
+    this.dashTimer = DASH_DURATION;
+    this.iFrameTimer = 0.22;
     if (moveDir.lengthSq() > 0.01) {
       this.dashDir.copy(moveDir).normalize();
       this.facingYaw = Math.atan2(this.dashDir.x, this.dashDir.z);
@@ -268,30 +394,48 @@ export class PlayerController {
       this.dashDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
     }
     sound.playDash();
-    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x67e8f9, 12, 4.5);
+    this.playClip('dash', 0.04, (this.actions.dash?.getClip().duration ?? DASH_DURATION) / DASH_DURATION, true);
+    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x67e8f9, 10, 4.5);
     return true;
   }
 
   jump(): void {
+    if (this.isDefeated || this.hurtTimer > 0 || this.dashTimer > 0 || this.actionKind !== 'none') return;
     if (this.grounded) {
-      this.velY = 8.4;
+      this.velY = 8.6;
       this.grounded = false;
+      this.gliding = false;
+      this.playClip('jump', 0.08, 1.0);
+    } else if (this.stamina > 12) {
+      // Toggle Wind Glider while airborne!
+      this.gliding = !this.gliding;
+      if (this.gliding) this.velY = Math.max(this.velY, -1.2);
     }
   }
 
-  takeDamage(amount: number, vfx: VfxSystem): void {
-    if (this.iFrameTimer > 0) return;
+  takeDamage(amount: number, vfx: VfxSystem, from?: THREE.Vector3): boolean {
+    if (this.iFrameTimer > 0 || this.isDefeated) return false;
+    this.cancelAttack();
+    this.bufferedCommand = null;
+    this.dashTimer = 0;
+    this.gliding = false;
     this.hp = Math.max(0, this.hp - amount);
-    this.iFrameTimer = 0.45;
-    vfx.spawnDamagePopup(
-      this.position.clone().add(new THREE.Vector3(0, 1.5, 0)),
-      `-${amount}`,
-      'player-hit'
-    );
+    this.iFrameTimer = 0.55;
+    this.horizontalVelocity.multiplyScalar(0.2);
+    this.knockVelocity.set(from ? this.position.x - from.x : -Math.sin(this.facingYaw), 0,
+      from ? this.position.z - from.z : -Math.cos(this.facingYaw)).normalize().multiplyScalar(4);
+    this.hurtTimer = amount >= 200 ? 0.6 : 0.34;
+    const reaction = amount >= 200 ? 'stagger' : 'hurt';
+    this.playClip(reaction, 0.04, (this.actions[reaction]?.getClip().duration ?? this.hurtTimer) / this.hurtTimer, true);
+    sound.playHit(false);
+    vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), `-${amount}`, 'player-hit');
     if (this.hp === 0) {
-      this.hp = this.maxHp;
-      vfx.spawnShockwaveRing(this.position, 0x4ade80, 3.4, 0.4);
+      this.deathTimer = 2.5;
+      this.hurtTimer = 0;
+      this.playClip('death', 0.08, (this.actions.death?.getClip().duration ?? 1.1) / 1.1, true);
+      vfx.spawnDamagePopup(this.position, 'DEFEATED', 'player-hit');
     }
+    return true;
   }
 
   update(
@@ -300,13 +444,48 @@ export class PlayerController {
     obstacles: Obstacle[],
     vfx: VfxSystem
   ): ActiveHitEvent | null {
+    dt = Math.min(0.05, Math.max(0, dt));
     this.animTime += dt;
+    this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+    this.landingTimer = Math.max(0, this.landingTimer - dt);
+    if (this.deathTimer > 0) {
+      this.deathTimer = Math.max(0, this.deathTimer - dt);
+      this.mixer?.update(dt);
+      this.vrm?.update(dt);
+      if (this.deathTimer === 0) {
+        this.hp = this.maxHp;
+        this.position.set(0, getGroundHeight(0, 22), 22);
+        this.velY = 0;
+        this.knockVelocity.set(0, 0, 0);
+        this.horizontalVelocity.set(0, 0, 0);
+        this.grounded = true;
+        this.iFrameTimer = 2;
+        this.playClip('idle', 0.15);
+      }
+      return null;
+    }
+    if (this.bufferedCommand) {
+      this.bufferTimer -= dt;
+      if (this.bufferTimer <= 0) this.bufferedCommand = null;
+      else if (this.canStartAction()) {
+        const command = this.bufferedCommand;
+        this.bufferedCommand = null;
+        command();
+      }
+    }
     this.cdSkillE = Math.max(0, this.cdSkillE - dt);
     this.cdBurstQ = Math.max(0, this.cdBurstQ - dt);
     this.cdDash = Math.max(0, this.cdDash - dt);
     this.cdShuriken = Math.max(0, this.cdShuriken - dt);
     this.iFrameTimer = Math.max(0, this.iFrameTimer - dt);
-    this.stamina = Math.min(this.maxStamina, this.stamina + 16 * dt);
+
+    if (this.gliding) {
+      this.stamina = Math.max(0, this.stamina - 8 * dt);
+      if (this.stamina <= 0) this.gliding = false;
+    } else {
+      this.stamina = Math.min(this.maxStamina, this.stamina + 16 * dt);
+    }
+    this.gliderMesh.visible = this.gliding;
 
     if (this.comboResetTimer > 0) {
       this.comboResetTimer -= dt;
@@ -316,27 +495,42 @@ export class PlayerController {
     }
 
     let emittedHit: ActiveHitEvent | null = null;
-    const isMoving = moveInput.lengthSq() > 0.001;
-
+    const wantsMove = moveInput.lengthSq() > 0.001;
     if (this.dashTimer > 0) {
-      this.dashTimer -= dt;
-      this.position.addScaledVector(this.dashDir, 15.8 * dt);
-    } else if (this.actionKind === 'none' && isMoving) {
-      const targetYaw = Math.atan2(moveInput.x, moveInput.z);
-      let diff = targetYaw - this.facingYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.facingYaw += diff * Math.min(1, dt * 14);
-      this.position.addScaledVector(moveInput, 7.8 * dt);
-    } else if (this.actionKind !== 'none' && this.actionTimer < 0.14) {
-      const fwd = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
-      const lungeSpeed = this.actionKind === 'combo3' || this.actionKind === 'skillE' ? 5.2 : 2.0;
-      this.position.addScaledVector(fwd, lungeSpeed * dt);
+      const step = Math.min(dt, this.dashTimer);
+      const phase = 1 - this.dashTimer / DASH_DURATION;
+      this.position.addScaledVector(this.dashDir, (12.8 - 5.5 * phase) * step);
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+    } else {
+      const canMove = this.actionKind === 'none' && this.hurtTimer <= 0;
+      const input = moveInput.clone().clampLength(0, 1);
+      const targetSpeed = this.gliding ? 7.2 : 5.2;
+      const acceleration = wantsMove && canMove ? 32 : 42;
+      this.horizontalVelocity.x = approach(this.horizontalVelocity.x, canMove ? input.x * targetSpeed : 0, acceleration * dt);
+      this.horizontalVelocity.z = approach(this.horizontalVelocity.z, canMove ? input.z * targetSpeed : 0, acceleration * dt);
+      this.position.addScaledVector(this.horizontalVelocity, dt);
+      if (wantsMove && canMove) {
+        const targetYaw = Math.atan2(moveInput.x, moveInput.z);
+        const diff = Math.atan2(Math.sin(targetYaw - this.facingYaw), Math.cos(targetYaw - this.facingYaw));
+        this.facingYaw += diff * (1 - Math.exp(-16 * dt));
+        this.turnLean = THREE.MathUtils.damp(this.turnLean, THREE.MathUtils.clamp(-diff * 0.12, -0.13, 0.13), 12, dt);
+      } else this.turnLean = THREE.MathUtils.damp(this.turnLean, 0, 12, dt);
+      if (this.actionKind !== 'none') {
+        const spec = ATTACKS[this.actionKind];
+        const oldPhase = THREE.MathUtils.clamp((this.actionTimer / spec.duration - 0.22) / 0.38, 0, 1);
+        const newPhase = THREE.MathUtils.clamp(((this.actionTimer + dt) / spec.duration - 0.22) / 0.38, 0, 1);
+        const ease = (t: number) => t * t * (3 - 2 * t);
+        const forward = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
+        this.position.addScaledVector(forward, spec.advance * (ease(newPhase) - ease(oldPhase)));
+      }
     }
+    this.position.addScaledVector(this.knockVelocity, dt);
+    this.knockVelocity.multiplyScalar(Math.exp(-13 * dt));
+    const isMoving = this.horizontalVelocity.lengthSq() > 0.04;
 
-    // Clamp to island & push out of obstacles
+    // Clamp to island & obstacles
     const distFromCenter = Math.hypot(this.position.x, this.position.z);
-    const maxR = ISLAND_RADIUS - 1.2;
+    const maxR = ISLAND_RADIUS - 2.0;
     if (distFromCenter > maxR) {
       const ratio = maxR / distFromCenter;
       this.position.x *= ratio;
@@ -355,12 +549,23 @@ export class PlayerController {
     }
 
     const groundY = getGroundHeight(this.position.x, this.position.z);
-    this.velY -= 21 * dt;
+    const wasGrounded = this.grounded;
+    this.grounded = false;
+    if (this.gliding) {
+      this.velY = Math.max(-2.2, this.velY - 4.5 * dt);
+    } else {
+      this.velY -= 21 * dt;
+    }
     this.position.y += this.velY * dt;
     if (this.position.y <= groundY) {
       this.position.y = groundY;
       this.velY = 0;
       this.grounded = true;
+      this.gliding = false;
+      if (!wasGrounded && this.hurtTimer <= 0 && this.actionKind === 'none') {
+        this.landingTimer = 0.18;
+        this.playClip('land', 0.05, (this.actions.land?.getClip().duration ?? 0.24) / 0.24, true);
+      }
     }
 
     this.group.rotation.y = this.facingYaw;
@@ -371,63 +576,66 @@ export class PlayerController {
       const progress = Math.min(1, this.actionTimer / this.actionDuration);
       const fwd = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
 
-      if (!this.hitTriggered && progress >= 0.3) {
+      const spec = ATTACKS[this.actionKind];
+      if (!this.hitTriggered && progress >= spec.contact) {
         this.hitTriggered = true;
+        if (this.actionKind === 'shuriken') sound.playShuriken();
+        else if (this.actionKind === 'burstQ') sound.playBurst();
+        else sound.playSlash(this.actionKind === 'combo3' ? 0.85 : 1.1);
         if (this.actionKind === 'combo1') {
-          vfx.spawnSlashArc(this.position, this.facingYaw, 0.14, 0x38bdf8, 2.7, 0.22, false);
+          vfx.spawnSlashArc(this.position, this.facingYaw, 0.14, 0x38bdf8, 1.8, 0.22, false);
           emittedHit = {
             kind: 'combo1',
             origin: this.position.clone(),
             forward: fwd,
-            range: 3.3,
-            arcCos: -0.1,
-            damage: 195,
+            range: ATTACKS.combo1.range,
+            arcCos: spec.arc,
+            damage: 210,
             element: 'physical',
           };
         } else if (this.actionKind === 'combo2') {
-          vfx.spawnSlashArc(this.position, this.facingYaw, -0.24, 0x67e8f9, 2.9, 0.22, true);
+          vfx.spawnSlashArc(this.position, this.facingYaw, -0.24, 0x67e8f9, 1.9, 0.22, true);
           emittedHit = {
             kind: 'combo2',
             origin: this.position.clone(),
             forward: fwd,
-            range: 3.4,
-            arcCos: -0.1,
-            damage: 235,
+            range: ATTACKS.combo2.range,
+            arcCos: spec.arc,
+            damage: 250,
             element: 'physical',
           };
         } else if (this.actionKind === 'combo3') {
-          vfx.spawnSlashArc(this.position, this.facingYaw, 0.05, 0x22d3ee, 3.5, 0.28, false);
-          vfx.spawnParticles(this.position.clone().addScaledVector(fwd, 1.5), 0x67e8f9, 12, 5);
+          vfx.spawnSlashArc(this.position, this.facingYaw, 0.05, 0x22d3ee, 2.2, 0.28, false);
+          vfx.spawnParticles(this.position.clone().addScaledVector(fwd, 1.5), 0x67e8f9, 10, 5);
           emittedHit = {
             kind: 'combo3',
             origin: this.position.clone(),
             forward: fwd,
-            range: 3.9,
-            arcCos: -0.35,
-            damage: 360,
+            range: ATTACKS.combo3.range,
+            arcCos: spec.arc,
+            damage: 380,
             element: 'physical',
           };
         } else if (this.actionKind === 'shuriken' && this.pendingShurikenCallback) {
           vfx.spawnShuriken(
-            this.position.clone().addScaledVector(fwd, 0.6),
+            this.projectileOrigin().addScaledVector(fwd, 0.12),
             fwd,
             this.shurikenTemplate,
-            165,
+            175,
             this.pendingShurikenCallback
           );
         } else if (this.actionKind === 'skillE') {
           vfx.spawnSlashArc(this.position, this.facingYaw, 0.08, 0xc084fc, 4.3, 0.34, false);
           vfx.spawnShockwaveRing(this.position.clone().addScaledVector(fwd, 1.4), 0xa855f7, 4.5, 0.35);
-          vfx.spawnParticles(this.position.clone().addScaledVector(fwd, 1.6), 0xd8b4fe, 18, 7);
-          // Also fan out 3 spinning Electro Shurikens!
+          vfx.spawnParticles(this.position.clone().addScaledVector(fwd, 1.6), 0xd8b4fe, 14, 6.5);
           if (this.pendingShurikenCallback) {
             for (const ang of [-0.26, 0, 0.26]) {
               const dir = fwd.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
               vfx.spawnShuriken(
-                this.position.clone().addScaledVector(dir, 0.6),
+                this.projectileOrigin().addScaledVector(dir, 0.12),
                 dir,
                 this.shurikenTemplate,
-                210,
+                220,
                 this.pendingShurikenCallback
               );
             }
@@ -436,7 +644,7 @@ export class PlayerController {
             kind: 'skillE',
             origin: this.position.clone(),
             forward: fwd,
-            range: 4.8,
+            range: ATTACKS.skillE.range,
             arcCos: -0.5,
             damage: 428,
             element: 'electro',
@@ -444,12 +652,12 @@ export class PlayerController {
         } else if (this.actionKind === 'burstQ') {
           vfx.spawnShockwaveRing(this.position, 0x38bdf8, 8.0, 0.54);
           vfx.spawnShockwaveRing(this.position, 0xc084fc, 6.0, 0.44);
-          vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1, 0)), 0x67e8f9, 30, 9);
+          vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1, 0)), 0x67e8f9, 22, 8);
           emittedHit = {
             kind: 'burstQ',
             origin: this.position.clone(),
             forward: fwd,
-            range: 7.8,
+            range: ATTACKS.burstQ.range,
             arcCos: -1.0,
             damage: 780,
             element: 'electro',
@@ -457,109 +665,55 @@ export class PlayerController {
         }
       }
 
-      this.animatePose(dt, isMoving, progress);
-
       if (this.actionTimer >= this.actionDuration) {
         if (this.queuedCombo) {
           this.startComboAttack();
         } else {
-          this.actionKind = 'none';
+          this.cancelAttack();
         }
       }
-    } else {
-      this.animatePose(dt, isMoving, 0);
     }
 
-    if (this.vrm) {
+    // Drive real retargeted AnimationMixer
+    if (this.mixer && this.vrm) {
+      if (this.actionKind === 'none' && this.dashTimer <= 0 && this.hurtTimer <= 0 && this.landingTimer <= 0) {
+        if (this.gliding) this.playClip('glide', 0.16);
+        else if (!this.grounded) this.playClip(this.velY > 0 ? 'jump' : 'fall', 0.12);
+        else if (isMoving) {
+          const speed = this.horizontalVelocity.length();
+          const key = speed < 2.4 ? 'walk' : 'run';
+          this.playClip(key, 0.14, speed / (key === 'walk' ? 1.8 : 4.3));
+        } else this.playClip('idle', 0.18);
+      }
+      this.mixer.update(dt);
+      this.groundFeet();
+      const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
+      if (chest && this.actionKind === 'none' && this.grounded && this.hurtTimer <= 0) {
+        chest.rotateZ(this.turnLean);
+      }
       this.vrm.update(dt);
+    } else {
+      this.animateFallback(isMoving);
     }
 
     return emittedHit;
   }
 
-  private animatePose(dt: number, isMoving: boolean, attackProgress: number): void {
-    const s = Math.min(1, dt * 16);
+  /** Root-height correction keeps in-place clips grounded on different VRM proportions. */
+  private groundFeet(): void {
+    if (!this.vrm || !this.grounded || this.isDefeated || this.gliding || this.dashTimer > 0) return;
+    const hips = this.vrm.humanoid.getNormalizedBoneNode('hips');
+    const left = this.vrm.humanoid.getNormalizedBoneNode('leftFoot');
+    const right = this.vrm.humanoid.getNormalizedBoneNode('rightFoot');
+    if (!hips || !left || !right) return;
+    this.group.updateMatrixWorld(true);
+    const lowest = Math.min(left.getWorldPosition(new THREE.Vector3()).y, right.getWorldPosition(new THREE.Vector3()).y);
+    hips.position.y += THREE.MathUtils.clamp(this.position.y + this.footRestHeight - lowest, -0.6, 0.15);
+  }
+
+  private animateFallback(isMoving: boolean): void {
     const t = this.animTime;
-
-    if (this.vrm) {
-      // Real VRoid humanoid skeleton animation + SpringBones!
-      if (this.actionKind !== 'none') {
-        const ease = Math.sin(attackProgress * Math.PI);
-        if (this.actionKind === 'combo1') {
-          this.lerpBone('spine', 0.16, -0.55 + attackProgress * 1.15, 0, s * 1.6);
-          this.lerpBone('rightUpperArm', -0.85, -0.7 + attackProgress * 1.9, -0.65, s * 1.8);
-          this.lerpBone('rightLowerArm', -0.35, 0, 0, s * 1.6);
-          this.lerpBone('leftUpperArm', 0.25, 0.35, 1.05, s);
-        } else if (this.actionKind === 'combo2') {
-          this.lerpBone('spine', 0.18, 0.65 - attackProgress * 1.25, 0, s * 1.6);
-          this.lerpBone('rightUpperArm', -0.85, 1.1 - attackProgress * 2.1, -0.75, s * 1.8);
-          this.lerpBone('rightLowerArm', -0.35, 0, 0, s * 1.6);
-          this.lerpBone('leftUpperArm', 0.25, 0.35, 1.05, s);
-        } else if (this.actionKind === 'combo3' || this.actionKind === 'skillE') {
-          this.lerpBone('spine', 0.24, attackProgress * Math.PI * 1.4, 0, s * 1.5);
-          this.lerpBone('rightUpperArm', -1.0, 0.3, -0.45, s * 1.6);
-          this.lerpBone('leftUpperArm', -0.3, 0, 0.75, s * 1.4);
-        } else if (this.actionKind === 'shuriken') {
-          this.lerpBone('spine', 0.14, -0.35 + attackProgress * 0.7, 0, s * 1.8);
-          this.lerpBone('leftUpperArm', -1.15 + attackProgress * 0.9, 0.2, 0.55, s * 1.8);
-          this.lerpBone('rightUpperArm', 0.2, 0, -1.15, s);
-        } else if (this.actionKind === 'burstQ') {
-          this.lerpBone('spine', 0.22 * ease, 0, 0, s * 1.4);
-          this.lerpBone('rightUpperArm', -2.0 + attackProgress * 2.1, 0, -0.45, s * 1.5);
-          this.lerpBone('leftUpperArm', -1.3 + attackProgress * 1.4, 0, 0.55, s * 1.5);
-        }
-        this.lerpBone('leftUpperLeg', -0.25, 0, 0, s);
-        this.lerpBone('rightUpperLeg', 0.25, 0, 0, s);
-        this.lerpBone('leftLowerLeg', 0.35, 0, 0, s);
-        this.lerpBone('rightLowerLeg', 0.35, 0, 0, s);
-        return;
-      }
-
-      if (!this.grounded) {
-        this.lerpBone('spine', 0.12, 0, 0, s);
-        this.lerpBone('leftUpperArm', -0.45, 0, 0.75, s);
-        this.lerpBone('rightUpperArm', -0.45, 0, -0.75, s);
-        this.lerpBone('leftUpperLeg', -0.65, 0, 0, s);
-        this.lerpBone('leftLowerLeg', 0.95, 0, 0, s);
-        this.lerpBone('rightUpperLeg', 0.2, 0, 0, s);
-        this.lerpBone('rightLowerLeg', 0.45, 0, 0, s);
-        return;
-      }
-
-      if (isMoving || this.dashTimer > 0) {
-        const spd = this.dashTimer > 0 ? 17 : 10.5;
-        const swing = Math.sin(t * spd);
-        this.lerpBone('spine', 0.18, swing * 0.08, 0, s);
-        this.lerpBone('head', -0.1, 0, 0, s);
-        this.lerpBone('leftUpperLeg', -swing * 0.72, 0, 0, s * 1.5);
-        this.lerpBone('rightUpperLeg', swing * 0.72, 0, 0, s * 1.5);
-        this.lerpBone('leftLowerLeg', Math.max(0.08, swing * 0.78), 0, 0, s * 1.5);
-        this.lerpBone('rightLowerLeg', Math.max(0.08, -swing * 0.78), 0, 0, s * 1.5);
-        this.lerpBone('leftUpperArm', swing * 0.55, 0, 1.18, s * 1.3);
-        this.lerpBone('leftLowerArm', -0.3, 0, 0, s);
-        this.lerpBone('rightUpperArm', -swing * 0.35 + 0.15, 0, -1.18, s * 1.3);
-        this.lerpBone('rightLowerArm', -0.3, 0, 0, s);
-      } else {
-        const breath = Math.sin(t * 2.2);
-        this.lerpBone('spine', 0.03 + breath * 0.02, 0, 0, s);
-        this.lerpBone('head', breath * 0.02, 0, 0, s);
-        this.lerpBone('leftUpperArm', 0.06, 0, 1.24, s);
-        this.lerpBone('leftLowerArm', -0.15, 0, 0, s);
-        this.lerpBone('rightUpperArm', 0.08 + breath * 0.03, 0, -1.24, s);
-        this.lerpBone('rightLowerArm', -0.2, 0, 0, s);
-        this.lerpBone('leftUpperLeg', 0, 0, 0, s);
-        this.lerpBone('rightUpperLeg', 0, 0, 0, s);
-        this.lerpBone('leftLowerLeg', 0.04, 0, 0, s);
-        this.lerpBone('rightLowerLeg', 0.04, 0, 0, s);
-      }
-      return;
-    }
-
-    // Fallback primitive animation if VRM is absent
-    if (this.actionKind !== 'none') {
-      this.fbBody.rotation.set(0.18, -0.5 + attackProgress * 1.2, 0);
-      this.fbRightArm.rotation.set(-1.3, -0.8 + attackProgress * 1.8, 0.7);
-    } else if (isMoving) {
+    if (isMoving) {
       const swing = Math.sin(t * 11);
       this.fbBody.rotation.set(0.15, 0, 0);
       this.fbLeftLeg.rotation.x = swing * 0.7;

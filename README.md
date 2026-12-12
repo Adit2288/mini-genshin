@@ -1,3 +1,5 @@
+> **Character & Combat Upgrade:** Start with [START_HERE.md](./START_HERE.md) for the updated setup, controls, changes and validation.
+
 <div align="center">
 
 # Cronic 2.0
@@ -37,9 +39,9 @@
 | Action | Input |
 | :--- | :--- |
 | Move | `W` `A` `S` `D` or Arrow Keys |
-| Orbit Camera / Zoom | Click & Drag / Scroll Wheel |
+| Orbit Camera / Zoom | Right Mouse Drag / Scroll Wheel |
 | Katana 3-Hit Combo | `Left Click` or `J` |
-| Throw Shuriken | `F` or `Right Click` |
+| Throw Shuriken | `F` |
 | Elemental Skill *(Electro Shuriken Slash)* | `E` |
 | Elemental Burst *(Tempest Surge)* | `Q` |
 | Dash *(Invulnerability Frames)* | `Shift` |
@@ -61,7 +63,7 @@ npm run dev
 
 Open the local URL printed by Vite (default: `http://127.0.0.1:5173`).
 
-> **Custom VRM Avatars:** You can place a local `.vrm` file at `public/assets/hero.vrm` (ignored by Git via `.gitignore`) or click **`Load .VRM`** in the top-right HUD to load any VRM character directly in your browser.
+> **Avatars:** Vita is the default hero and Darkness Shibu is the boss. Use **Load .VRM** to try another avatar with terms that allow combat.
 
 To create a production build:
 
@@ -73,4 +75,9 @@ npm run build
 
 ## License
 
-Distributed under the **MIT License**. See [LICENSE](./LICENSE) for details.
+The game code uses the [MIT License](./LICENSE). The bundled avatars are legacy VRoid samples marked CC0 in their files.
+
+- Hero: [Vita by pixiv](https://github.com/madjin/vrm-samples/blob/master/vroid/beta/Vita.vrm)
+- Boss: [Darkness Shibu by pixiv](https://github.com/madjin/vrm-samples/blob/master/vroid/beta/Darkness_Shibu.vrm)
+
+See [animation credits](./THIRD_PARTY_ANIMATIONS.md) for the animation sources.

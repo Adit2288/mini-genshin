@@ -3,23 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cronic 2.0 — Stylized 3D Action RPG</title>
+    <title>Cronic 3.0 — Stylized 3D Action RPG</title>
   </head>
   <body>
     <canvas id="game-canvas"></canvas>
 
-    <div id="loading-banner" class="loading-banner">Loading Cronic 2.0...</div>
+    <div id="loading-banner" class="loading-banner">Loading Cronic 3.0 World &amp; Animations...</div>
 
     <div id="hud">
-      <!-- Top Left: Circular Radar Minimap + Version/Wave Progress -->
+      <!-- Top Left: Circular Radar Minimap + Version / Quest Objective -->
       <div class="top-left-cluster">
         <div class="minimap-wrap">
           <canvas id="minimap" width="136" height="136"></canvas>
           <span class="minimap-north">N</span>
         </div>
         <div class="brand-progress">
-          <div class="brand-badge">CRONIC 2.0</div>
+          <div class="brand-badge">CRONIC 3.0</div>
           <div id="wave-badge" class="pill wave-pill">Wave 1 · Left: 5</div>
+          <div id="quest-badge" class="quest-pill">◆ Clear Camp · 18m</div>
         </div>
       </div>
 
@@ -32,7 +33,7 @@
         </div>
       </div>
 
-      <!-- Top Right: Time of Day, Audio, Load VRM, FPS, Score -->
+      <!-- Top Right: Time of Day, Audio, Controls, Load VRM, FPS, Score -->
       <div class="top-right-panel">
         <button id="btn-time" class="pill action-pill" type="button" title="Switch Time (T)">
           ☀️ Day
@@ -40,12 +41,29 @@
         <button id="btn-mute" class="pill action-pill" type="button" title="Toggle Sound (M)">
           🔊
         </button>
+        <button id="btn-help" class="pill action-pill" type="button" title="Controls (H)">
+          ?
+        </button>
         <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
           Load .VRM
         </button>
         <input id="vrm-file-input" type="file" accept=".vrm" hidden />
         <div id="fps-badge" class="pill">60 FPS</div>
         <div id="score-badge" class="pill">Defeated: 0</div>
+      </div>
+
+      <!-- Toggleable Controls Card -->
+      <div id="help-card" class="help-card hidden">
+        <div><b>WASD</b> Move</div>
+        <div><b>Right-drag / Wheel</b> Camera</div>
+        <div><b>Click / J</b> Katana Combo</div>
+        <div><b>F</b> Shuriken</div>
+        <div><b>E</b> Electro Slash + Fan</div>
+        <div><b>Q</b> Tempest Burst</div>
+        <div><b>Shift</b> Dash (i-frames)</div>
+        <div><b>Space</b> Jump / <b>Air Space</b> Glide</div>
+        <div><b>Tab</b> Target Lock</div>
+        <div><b>T</b> Day / Afternoon / Night</div>
       </div>
 
       <!-- Floating 3D-projected Enemy HP Bars, Lock Reticle & Damage Popups -->
@@ -60,7 +78,7 @@
       </div>
       <div id="wave-banner" class="wave-banner hidden">WAVE 1 CLEARED!</div>
 
-      <!-- Bottom Center: Player HP & Stamina -->
+      <!-- Bottom Center: Clean Genshin-Style Player HP & Stamina -->
       <div class="player-bars">
         <div class="bar-row">
           <div class="bar-track hp-track">
@@ -73,16 +91,6 @@
             <div id="player-sr-fill" class="bar-fill sr-fill" style="width: 100%"></div>
             <span id="player-sr-text" class="bar-text">SR: 100 / 100</span>
           </div>
-        </div>
-        <div class="controls-hint">
-          <span><b>WASD</b> Move</span>
-          <span><b>Click/J</b> Katana</span>
-          <span><b>F/R-Click</b> Shuriken</span>
-          <span><b>E</b> Skill</span>
-          <span><b>Q</b> Burst</span>
-          <span><b>Shift</b> Dash</span>
-          <span><b>Tab</b> Lock</span>
-          <span><b>T</b> Day/Night</span>
         </div>
       </div>
 

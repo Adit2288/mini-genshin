@@ -19,6 +19,7 @@ const minimapCanvas = document.getElementById('minimap') as HTMLCanvasElement;
 const minimapCtx = minimapCanvas.getContext('2d')!;
 
 const waveBadgeEl = document.getElementById('wave-badge')!;
+const questBadgeEl = document.getElementById('quest-badge')!;
 const waveBannerEl = document.getElementById('wave-banner')!;
 const comboBadgeEl = document.getElementById('combo-badge')!;
 const comboCountEl = document.getElementById('combo-count')!;
@@ -41,6 +42,8 @@ const fpsBadgeEl = document.getElementById('fps-badge')!;
 const scoreBadgeEl = document.getElementById('score-badge')!;
 const btnTimeEl = document.getElementById('btn-time')!;
 const btnMuteEl = document.getElementById('btn-mute')!;
+const btnHelpEl = document.getElementById('btn-help')!;
+const helpCardEl = document.getElementById('help-card')!;
 const btnLoadVrm = document.getElementById('btn-load-vrm')!;
 const vrmFileInput = document.getElementById('vrm-file-input') as HTMLInputElement;
 
@@ -49,23 +52,24 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+const lowQuality = new URLSearchParams(location.search).get('quality') === 'low';
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowQuality ? 1 : 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !lowQuality;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 340);
+const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 420);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.42,
   0.38,
-  0.92
+  0.36,
+  0.94
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -74,7 +78,7 @@ async function initGame(): Promise<void> {
   const assets = await loadAllGameAssets();
   loadingBanner.classList.add('hidden');
 
-  const world = buildWorld(scene);
+  const world = buildWorld(scene, assets.worldPack);
   const vfx = new VfxSystem(scene, worldUiLayer);
   const player = new PlayerController(scene, assets);
 
@@ -82,13 +86,23 @@ async function initGame(): Promise<void> {
   let comboHits = 0;
   let comboTimer = 0;
   let lockedEnemyId: number | null = null;
+  let shakeIntensity = 0;
+  let hitStopTimer = 0;
 
-  const enemyMgr = new EnemyManager(scene, worldUiLayer, assets, (clearedWave) => {
-    player.heal(450, vfx);
-    waveBannerEl.textContent = `WAVE ${clearedWave} CLEARED! +450 HP`;
-    waveBannerEl.classList.remove('hidden');
-    waveBannerTimer = 2.2;
-  });
+  const enemyMgr = new EnemyManager(
+    scene,
+    worldUiLayer,
+    assets,
+    (clearedWave) => {
+      player.heal(450, vfx);
+      waveBannerEl.textContent = `WAVE ${clearedWave} CLEARED! +450 HP`;
+      waveBannerEl.classList.remove('hidden');
+      waveBannerTimer = 2.4;
+    },
+    () => {
+      shakeIntensity = Math.max(shakeIntensity, 0.22);
+    }
+  );
 
   const registerComboHit = (): void => {
     comboHits++;
@@ -101,11 +115,9 @@ async function initGame(): Promise<void> {
     return hit;
   };
 
-  let camYaw = 0.28;
-  let camPitch = 0.34;
-  let camDist = 7.6;
-  let shakeIntensity = 0;
-  let hitStopTimer = 0;
+  let camYaw = 0.12;
+  let camPitch = 0.26;
+  let camDist = 6.2;
 
   const keys = new Set<string>();
   const moveVec = new THREE.Vector3();
@@ -153,6 +165,7 @@ async function initGame(): Promise<void> {
     sound.unlock();
     const code = e.code;
     keys.add(code);
+    if (e.repeat) return;
     if (code === 'Space') {
       e.preventDefault();
       player.jump();
@@ -174,13 +187,14 @@ async function initGame(): Promise<void> {
       world.advanceTimePhase();
     } else if (code === 'KeyM') {
       toggleMute();
+    } else if (code === 'KeyH') {
+      helpCardEl.classList.toggle('hidden');
     }
   });
 
   window.addEventListener('keyup', (e) => keys.delete(e.code));
 
   let isDragging = false;
-  let dragMoved = false;
   let lastMouseX = 0;
   let lastMouseY = 0;
 
@@ -193,8 +207,11 @@ async function initGame(): Promise<void> {
       lockedEnemyId = next ? next.id : null;
       return;
     }
-    isDragging = true;
-    dragMoved = false;
+    if (e.button === 0) {
+      player.triggerBasicAttack(getLockedPos());
+      return;
+    }
+    isDragging = e.button === 2;
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
   });
@@ -203,31 +220,26 @@ async function initGame(): Promise<void> {
     if (!isDragging) return;
     const dx = e.clientX - lastMouseX;
     const dy = e.clientY - lastMouseY;
-    if (Math.hypot(dx, dy) > 4) dragMoved = true;
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
     camYaw -= dx * 0.006;
-    camPitch = THREE.MathUtils.clamp(camPitch + dy * 0.005, 0.08, 1.15);
+    camPitch = THREE.MathUtils.clamp(camPitch + dy * 0.005, 0.06, 1.15);
   });
 
-  window.addEventListener('mouseup', (e) => {
-    if (isDragging && !dragMoved) {
-      if (e.button === 0) player.triggerBasicAttack(getLockedPos());
-      else if (e.button === 2) player.triggerShurikenThrow(onShurikenHit, getLockedPos());
-    }
-    isDragging = false;
-  });
+  window.addEventListener('mouseup', () => { isDragging = false; });
+  window.addEventListener('blur', () => { keys.clear(); isDragging = false; });
 
   canvas.addEventListener(
     'wheel',
     (e) => {
-      camDist = THREE.MathUtils.clamp(camDist + e.deltaY * 0.005, 4.5, 14.0);
+      camDist = THREE.MathUtils.clamp(camDist + e.deltaY * 0.005, 4.2, 14.0);
     },
     { passive: true }
   );
 
   btnTimeEl.addEventListener('click', () => world.advanceTimePhase());
   btnMuteEl.addEventListener('click', toggleMute);
+  btnHelpEl.addEventListener('click', () => helpCardEl.classList.toggle('hidden'));
   btnLoadVrm.addEventListener('click', () => vrmFileInput.click());
   vrmFileInput.addEventListener('change', async () => {
     const file = vrmFileInput.files?.[0];
@@ -270,7 +282,7 @@ async function initGame(): Promise<void> {
     const size = minimapCanvas.width;
     const cx = size / 2;
     const cy = size / 2;
-    const scale = (size * 0.42) / ISLAND_RADIUS;
+    const scale = (size * 0.44) / ISLAND_RADIUS;
 
     minimapCtx.clearRect(0, 0, size, size);
 
@@ -297,7 +309,7 @@ async function initGame(): Promise<void> {
       else minimapCtx.lineTo(mx, mz);
     }
     minimapCtx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-    minimapCtx.lineWidth = 5.5;
+    minimapCtx.lineWidth = 4.5;
     minimapCtx.stroke();
     minimapCtx.restore();
 
@@ -309,12 +321,12 @@ async function initGame(): Promise<void> {
       minimapCtx.arc(
         ex,
         ey,
-        e.type === 'ultimate' ? 5.0 : e.type === 'regular' ? 3.8 : 3.0,
+        e.type === 'boss' ? 4.8 : e.type === 'hammer' ? 3.8 : 2.8,
         0,
         Math.PI * 2
       );
       minimapCtx.fillStyle =
-        e.type === 'ultimate' ? '#f43f5e' : e.type === 'regular' ? '#fb923c' : '#38bdf8';
+        e.type === 'boss' ? '#f43f5e' : e.type === 'hammer' ? '#fb923c' : '#38bdf8';
       minimapCtx.fill();
     }
 
@@ -358,6 +370,9 @@ async function initGame(): Promise<void> {
     scoreBadgeEl.textContent = `Defeated: ${enemyMgr.defeatedCount}`;
     waveBadgeEl.textContent = `Wave ${enemyMgr.waveNumber} · Left: ${enemyMgr.enemies.length}`;
 
+    const obj = enemyMgr.getNearestObjective(player.position);
+    questBadgeEl.textContent = obj ? `◆ ${obj.label} · ${obj.distance}m` : '◆ Area Cleared!';
+
     if (comboHits > 0) {
       comboBadgeEl.classList.remove('hidden');
       comboCountEl.textContent = `${comboHits}`;
@@ -369,8 +384,8 @@ async function initGame(): Promise<void> {
     btnTimeEl.textContent =
       phase === 'Day' ? '☀️ Day' : phase === 'Afternoon' ? '🌅 Afternoon' : '🌙 Night';
 
-    const boss = enemyMgr.enemies.find((e) => e.type === 'ultimate');
-    if (boss) {
+    const boss = enemyMgr.enemies.find((e) => e.type === 'boss');
+    if (boss && boss.position.distanceTo(player.position) < 38) {
       bossBarEl.classList.remove('hidden');
       bossNameEl.textContent = boss.name;
       const pct = Math.max(0, Math.round((boss.hp / boss.maxHp) * 100));
@@ -380,7 +395,6 @@ async function initGame(): Promise<void> {
       bossBarEl.classList.add('hidden');
     }
 
-    // Project lock-on reticle
     const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
     if (lockedTarget) {
       lockProj.copy(lockedTarget.position);
@@ -423,7 +437,7 @@ async function initGame(): Promise<void> {
 
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;
-      composer.render();
+      if (lowQuality) renderer.render(scene, camera); else composer.render();
       return;
     }
 
@@ -453,7 +467,6 @@ async function initGame(): Promise<void> {
       }
     }
 
-    // Gentle camera tracking toward locked target
     const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
     if (lockedTarget && !isDragging) {
       const dx = lockedTarget.position.x - player.position.x;
@@ -467,7 +480,7 @@ async function initGame(): Promise<void> {
 
     const horizDist = Math.cos(camPitch) * camDist;
     const vertDist = Math.sin(camPitch) * camDist;
-    targetLookAt.set(player.position.x, player.position.y + 1.38, player.position.z);
+    targetLookAt.set(player.position.x, player.position.y + 1.42, player.position.z);
     desiredCamPos.set(
       targetLookAt.x + Math.sin(camYaw) * horizDist,
       targetLookAt.y + vertDist,
@@ -486,10 +499,11 @@ async function initGame(): Promise<void> {
     camera.lookAt(targetLookAt);
 
     enemyMgr.update(dt, player, camera, vfx);
+    enemyMgr.resolveCollisions(player, world.obstacles);
     vfx.update(dt, camera);
     updateHud();
 
-    composer.render();
+    if (lowQuality) renderer.render(scene, camera); else composer.render();
   }
 
   requestAnimationFrame(animate);

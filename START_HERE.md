@@ -1,0 +1,68 @@
+# Cronic — Character & Combat Upgrade
+
+This is a complete source copy of your uploaded mini-genshin-3d project, with the character/combat upgrade applied. Extract it into a NEW folder so you can compare it with your original.
+
+Vita is the playable hero and Darkness Shibu is the boss.
+
+## Run on Windows
+
+Install Node.js if it is not already installed. Open this folder in VS Code, open Terminal, and run:
+
+```sh
+npm install
+npm run dev
+```
+
+Open the address Vite prints. Blender is NOT needed to run or edit the game code. You can also double-click `RUN_WINDOWS.bat` after installing Node.js.
+
+For the lighter graphics mode, add `?quality=low` to the address, for example:
+
+http://127.0.0.1:5173/?quality=low
+
+This disables real-time shadows and the bloom pass and limits pixel density. It does not reduce the character animation quality. Performance still depends on the device and browser.
+
+## Controls
+
+- WASD / arrows: move.
+- Left mouse button / J: sword attack. Press again during a strike to queue the next strike.
+- Right mouse drag: orbit camera; mouse wheel: zoom.
+- F: throw shuriken from the left hand.
+- E: electro sword skill and projectile fan.
+- Q: elemental burst.
+- Shift: dodge. Attacks have a brief commitment phase; a dodge requested near its end is buffered.
+- Space: jump; press again in the air to toggle the glider.
+- Tab / middle mouse button: cycle target lock.
+- H: help; M: sound; T: time of day.
+
+## Included changes
+
+- Three distinct licensed sword animations, each with its own contact/recovery timing.
+- Licensed locomotion, throw, hurt, knockback, landing and death animations, adapted to the VRM humanoid hierarchy, including shoulder, foot, toe and finger bones.
+- The throw is mirrored to the left hand so the right hand can retain the sword.
+- Dedicated supplemental fall and glide poses.
+- Hip-height motion, foot grounding correction, speed-matched locomotion, acceleration and braking.
+- Corrected katana asset axis and a separate hand grip socket.
+- Shared timing data for animation playback, damage, projectile release and attack cancellation.
+- Buffered combo inputs and short buffered ability/dodge inputs; cancelled attacks cannot leave pending hits.
+- Player hurt interrupts attacks, heavy hits stagger, defeat has a visible transition and delayed respawn.
+- Enemy recoil, poise on the boss, smooth knockback, death transitions, obstacle/body separation and height-aware hit checks.
+- Mouse attacks trigger on press, with camera drag on the right button.
+
+## Validation
+
+Run `npm test` for the CPU animation/controller regression suite, then `npm run build` for a production build. The tests load the real character skeleton and meshes with plain materials so they do not need a GPU or image decoder.
+
+Animation poses were also inspected through CPU 3D renders. This is not a measured FPS result or an end-to-end browser gameplay test. The local browser executable was unavailable, so live shader rendering, camera feel, audio and performance should be checked on your PC.
+
+## Useful files
+
+- `src/combat.ts`: attack duration, contact/cancellation markers, reach and advance distance.
+- `src/characterMotions.ts`: normalized VRM binding, supplemental poses, legacy-knight recoil.
+- `src/motions.json`: baked animation curves and source hashes.
+- `src/player.ts`: movement, attack/cancellation states, grip and grounding.
+- `src/enemies.ts`: enemy reactions, attacks, defeat and collision separation.
+- `src/assets.ts`: weapon preparation.
+- `tests/regression.ts`: behavior and real-rig regression checks.
+- `scripts/build_motions.py`: optional reproducible animation bake from the licensed source packs.
+
+The existing world and encounters are retained. This is a substantial combat/animation upgrade, not a complete recreation of Genshin Impact. The new animations are a practical starting set; model-specific garment intersections, extreme poses, final strike contact markers and camera tuning still benefit from in-game review. Foot grounding is a root-height correction, not a full two-leg IK solver.
