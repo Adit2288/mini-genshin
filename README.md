@@ -1,12 +1,10 @@
-> **Character & Combat Upgrade:** Start with [START_HERE.md](./START_HERE.md) for the updated setup, controls, changes and validation.
-
 <div align="center">
 
-# Cronic 2.0
+# Cronic 3.0
 
 **A stylized 3D Action RPG built with Three.js, `@pixiv/three-vrm`, TypeScript, and Vite.**
 
-[![Version](https://img.shields.io/badge/version-2.0.0-0ea5e9?style=flat-square)](#whats-new-in-v20)
+[![Version](https://img.shields.io/badge/version-3.0.0-0ea5e9?style=flat-square)](#maps)
 [![Three.js](https://img.shields.io/badge/Three.js-0.187-black?style=flat-square&logo=threedotjs)](https://threejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](./LICENSE)
@@ -17,36 +15,38 @@
 
 ---
 
-## Showcase
+## Maps
 
-| Daylight — Cherry Blossom Arena & River | Starlit Night — Lanterns & Fireflies |
-| :---: | :---: |
-| ![Cronic 2.0 Day](./docs/cronic-day.png) | ![Cronic 2.0 Night](./docs/cronic-night.png) |
+| Enkanomiya | Windhaven | Sakura Isle | Wisteria Peak |
+| --- | --- | --- | --- |
+| ![Enkanomiya Dainichi Mikoshi ruins](./public/maps/enkanomiya.jpg) | ![Windhaven lake and cathedral](./public/maps/windhaven.jpg) | ![Cherry blossom island](./public/maps/island.jpg) | ![Wisteria sanctuary](./public/maps/wisteria.jpg) |
+| Cross the Bridge of Helios to The Serpent's Heart beneath the blazing Dainichi Mikoshi (`T` toggles Whitenight / Evernight). | Cross Dawn Bridge and fight through the market to High Court. | Swim across the river or defend the bridge to the ruins. | Follow the flower tunnel and climb the stairs to the summit. |
 
----
+Choose **Graphics · Performance** on the map screen for integrated graphics. The first click in the world activates mouse look. Hold W and move the mouse to steer. Press Esc for the cursor, then use **Maps** to start a new run.
 
-## What's New in v2.0
+## Combat
 
-- **Rebranded to Cronic 2.0 (`v2.0.0`):** Updated HUD branding, wave progression (`Wave X · Left: Y`), wave-clear healing bonuses, hit combo counter, and `Tab` target lock-on with a projected reticle.
-- **VRM Characters & 3D Weapons:** Full `@pixiv/three-vrm` humanoid animation & SpringBone physics support (plus an in-game **`Load .VRM`** picker), right-hand **Katana** attachment, spinning **Shuriken** projectiles, armored **Abyssal Stalker** enemies, and the **Remnant Overlord** boss.
-- **Cherry Blossom Island, Flowing River & Day/Night Cycle:** Multi-branch cherry blossom trees with drifting petals, painted terrain/stone/bark textures, an animated GLSL river shader with a lantern-lit wooden bridge, and smooth **Day → Afternoon → Night** transitions (`T` key).
-- **Shaders, Bloom & Audio:** Selective `UnrealBloomPass` glow, Fresnel rim-glow Hydro Slimes, `ELECTRO-CHARGED!` chain lightning reactions, and synthesized Web Audio combat SFX (`M` to mute).
+Vita fights through waves of slimes and wardens. Each wave ends with a rotating boss encounter against the Remnant Overlord, Vharok, Skaldrith or Nyxaroth. Use **Storm Ward** to recover health and send a ring of projectiles at nearby enemies.
 
----
+See [the game guide](./START_HERE.md) for setup, map links, boss abilities and tests.
 
 ## Controls
 
 | Action | Input |
 | :--- | :--- |
 | Move | `W` `A` `S` `D` or Arrow Keys |
-| Orbit Camera / Zoom | Right Mouse Drag / Scroll Wheel |
+| Capture or release mouse | Click the world or press `C`. Press `Esc` to release. |
+| Turn / zoom | Move mouse / scroll wheel |
+| Mouse speed | `-` and `+` |
+| Dodge while captured | Right click |
 | Katana 3-Hit Combo | `Left Click` or `J` |
 | Throw Shuriken | `F` |
 | Elemental Skill *(Electro Shuriken Slash)* | `E` |
-| Elemental Burst *(Tempest Surge)* | `Q` |
+| Storm Ward | `R` |
+| Elemental Burst *(Tempest Burst)* | `Q` |
 | Dash *(Invulnerability Frames)* | `Shift` |
-| Jump | `Space` |
-| Target Lock-On | `Tab` or `Middle Click` |
+| Jump or toggle glide in the air | `Space` |
+| Target Lock-On | `Tab` cycles. Middle click locks or releases. |
 | Cycle Time *(Day / Afternoon / Night)* | `T` |
 | Mute / Unmute Audio | `M` |
 
@@ -57,7 +57,7 @@
 ```bash
 git clone https://github.com/Adit2288/mini-genshin.git
 cd mini-genshin
-npm install
+npm ci
 npm run dev
 ```
 
@@ -65,9 +65,10 @@ Open the local URL printed by Vite (default: `http://127.0.0.1:5173`).
 
 > **Avatars:** Vita is the default hero and Darkness Shibu is the boss. Use **Load .VRM** to try another avatar with terms that allow combat.
 
-To create a production build:
+Run the regression tests and create a production build.
 
 ```bash
+npm test
 npm run build
 ```
 

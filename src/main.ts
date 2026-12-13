@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { loadAllGameAssets, loadVrmFromFile } from './assets';
-import { buildWorld, getRiverCenterZ, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
+import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
@@ -38,10 +38,11 @@ const srFillEl = document.getElementById('player-sr-fill')!;
 const srTextEl = document.getElementById('player-sr-text')!;
 
 const cdEEl = document.getElementById('cd-e')!;
+const cdStormEl = document.getElementById('cd-r')!;
 const cdQEl = document.getElementById('cd-q')!;
 const cdFEl = document.getElementById('cd-f')!;
 const cdDashEl = document.getElementById('cd-dash')!;
-const btnUltimateEl = document.getElementById('btn-skill-r')!;
+const btnUltimateEl = document.getElementById('btn-skill-x')!;
 const ultimateCardEl = document.getElementById('ultimate-card')!;
 const ultimateNameEl = document.getElementById('ultimate-name')!;
 const ultimateHintEl = document.getElementById('ultimate-hint')!;
@@ -54,19 +55,25 @@ const helpCardEl = document.getElementById('help-card')!;
 const btnLoadVrm = document.getElementById('btn-load-vrm')!;
 const vrmFileInput = document.getElementById('vrm-file-input') as HTMLInputElement;
 
+const params = new URLSearchParams(location.search);
+if (params.has('nohud')) document.getElementById('hud')!.classList.add('hidden');
+const lowQuality = params.get('quality') === 'low';
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: true,
+  antialias: !lowQuality,
   powerPreference: 'high-performance',
 });
-const params = new URLSearchParams(location.search);
-const lowQuality = params.get('quality') === 'low';
 // `?villain=ember` starts the run with that villain instead of the Overlord.
 const firstVillain = VILLAIN_ORDER.find((id) => id === params.get('villain'));
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowQuality ? 1 : 1.5));
+function pixelRatio() {
+  const maxPixels = lowQuality ? 1280*720 : 1920*1080;
+  return Math.min(window.devicePixelRatio, lowQuality ? 1 : 1.5,
+    Math.sqrt(maxPixels / (window.innerWidth * window.innerHeight)));
+}
+renderer.setPixelRatio(pixelRatio());
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = !lowQuality;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const EXPOSURE = 1.06;
 renderer.toneMappingExposure = EXPOSURE;
@@ -74,22 +81,38 @@ renderer.toneMappingExposure = EXPOSURE;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 420);
 
-const composer = new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.38,
-  0.36,
-  0.94
-);
-composer.addPass(bloomPass);
-composer.addPass(new OutputPass());
+// Low quality renders directly, without allocating the bloom framebuffers.
+const composer = lowQuality ? null : new EffectComposer(renderer);
+if (composer) {
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight), 0.32, 0.36, 0.94
+  ));
+  composer.addPass(new OutputPass());
+}
+
+// The window may resize while the map picker is still open.
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(pixelRatio());
+  composer?.setPixelRatio(renderer.getPixelRatio());
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer?.setSize(window.innerWidth, window.innerHeight);
+});
 
 /** Map choice. `?map=` or `?villain=` links skip the menu. */
 function chooseMap(): Promise<MapId> {
   const asked = params.get('map');
-  if (asked && asked in MAPS) return Promise.resolve(asked as MapId);
+  if (asked && Object.prototype.hasOwnProperty.call(MAPS, asked)) return Promise.resolve(asked as MapId);
   if (firstVillain) return Promise.resolve('island');
+  const quality = document.getElementById('quality')!;
+  quality.textContent = lowQuality ? 'Graphics · Performance' : 'Graphics · High';
+  quality.addEventListener('click', () => {
+    if (lowQuality) params.delete('quality');
+    else params.set('quality', 'low');
+    location.search = params.toString();
+  });
   const menu = document.getElementById('map-menu')!;
   const cards = document.getElementById('map-cards')!;
   return new Promise((resolve) => {
@@ -117,14 +140,18 @@ document.getElementById('btn-map')!.addEventListener('click', () => {
 async function initGame(): Promise<void> {
   // Assets load behind the menu, so choosing a map rarely means waiting.
   const loading = loadAllGameAssets();
-  setActiveMap(await chooseMap());
+  const mapId = await chooseMap();
+  setActiveMap(mapId);
+  const city = mapId === 'windhaven';
+  const enka = mapId === 'enkanomiya';
   const assets = await loading;
   loadingBanner.classList.add('hidden');
 
-  const world = buildWorld(scene, assets.worldPack);
+  const world = buildWorld(scene, assets.worldPack, lowQuality);
   const vfx = new VfxSystem(scene, worldUiLayer);
   const player = new PlayerController(scene, assets);
 
+  let enteredCombat = !enka;
   let waveBannerTimer = 0;
   let comboHits = 0;
   let comboTimer = 0;
@@ -165,7 +192,7 @@ async function initGame(): Promise<void> {
   enemyMgr.onShake = (strength) => { shakeIntensity = Math.max(shakeIntensity, strength); };
 
   const castUltimate = (): void => {
-    const target = getLockedPos() ?? enemyMgr.findNextLockTarget(player.position, null)?.position;
+    const target = enemyMgr.getEnemyById(lockedEnemyId)?.position ?? enemyMgr.findNextLockTarget(player.position, null)?.position;
     if (player.triggerUltimate(vfx, target)) showUltimateCard(HERO_ULTIMATE.name, '', HERO_ULTIMATE.color);
   };
 
@@ -186,9 +213,25 @@ async function initGame(): Promise<void> {
     return hit;
   };
 
-  let camYaw = 0.12;
-  let camPitch = 0.26;
-  let camDist = 6.2;
+  let camYaw = city || enka ? 0 : 0.12;
+  let camPitch = city ? 0.105 : enka ? -0.055 : 0.26;
+  let camDist = enka ? 7.2 : 6.2;
+  camera.position.copy(player.position).add(new THREE.Vector3(
+    Math.sin(camYaw) * Math.cos(camPitch) * camDist,
+    1.42 + Math.sin(camPitch) * camDist,
+    Math.cos(camYaw) * Math.cos(camPitch) * camDist
+  ));
+  const cameraWalls = world.obstacles.filter(o => o.blocksCamera || (enka && o.radius >= 0.65));
+  let orbitFraction = 1;
+  const district = document.getElementById('district')!;
+  const lake = new Path2D();
+  for (const side of [1,-1]) {
+    for (let i = -ISLAND_RADIUS; i <= ISLAND_RADIUS; i += 2) {
+      const x = side * i;
+      lake.lineTo(x, getRiverCenterZ(x) + side * getRiverHalfWidth(x));
+    }
+  }
+  lake.closePath();
 
   const keys = new Set<string>();
   const moveVec = new THREE.Vector3();
@@ -218,11 +261,12 @@ async function initGame(): Promise<void> {
     return moveVec;
   }
 
-  function getLockedPos(): THREE.Vector3 | null {
+  function aimPoint(): THREE.Vector3 {
     const target = enemyMgr.getEnemyById(lockedEnemyId);
     if (!target) {
       lockedEnemyId = null;
-      return null;
+      return new THREE.Vector3(player.position.x - 12 * Math.sin(camYaw),
+        player.position.y, player.position.z - 12 * Math.cos(camYaw));
     }
     return target.position;
   }
@@ -236,26 +280,41 @@ async function initGame(): Promise<void> {
     sound.unlock();
     const code = e.code;
     keys.add(code);
+    if (code === 'Tab' || code === 'Space') e.preventDefault();
     if (e.repeat) return;
+    if (code === 'KeyC') {
+      if (captured()) document.exitPointerLock();
+      else capture();
+      return;
+    }
+    if (code === 'Equal' || code === 'Minus') {
+      sensitivity = THREE.MathUtils.clamp(sensitivity + (code === 'Equal' ? 1 : -1), 2, 20);
+      try { localStorage.setItem('cronic.camera', String(sensitivity)); } catch {}
+      hint('Mouse speed  ' + (sensitivity / 10).toFixed(1) + '×', 1500);
+      return;
+    }
     if (code === 'Space') {
       e.preventDefault();
       player.jump();
     } else if (code === 'Tab') {
       e.preventDefault();
+      manualTurn = 0;
       const next = enemyMgr.findNextLockTarget(player.position, lockedEnemyId);
       lockedEnemyId = next ? next.id : null;
     } else if (code === 'KeyE') {
-      player.triggerSkillE(onShurikenHit, getLockedPos());
+      player.triggerSkillE(onShurikenHit, aimPoint());
+    } else if (code === 'KeyR') {
+      player.triggerStorm(vfx, onShurikenHit);
     } else if (code === 'KeyQ') {
       if (player.triggerBurstQ()) shakeIntensity = 0.28;
-    } else if (code === 'KeyR') {
+    } else if (code === 'KeyX') {
       castUltimate();
     } else if (code === 'KeyF') {
-      player.triggerShurikenThrow(onShurikenHit, getLockedPos());
+      player.triggerShurikenThrow(onShurikenHit, aimPoint());
     } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
       player.triggerDash(computeCameraRelativeMove(), vfx);
     } else if (code === 'KeyJ') {
-      player.triggerBasicAttack(getLockedPos());
+      player.triggerBasicAttack(aimPoint());
     } else if (code === 'KeyT') {
       world.advanceTimePhase();
     } else if (code === 'KeyM') {
@@ -267,40 +326,95 @@ async function initGame(): Promise<void> {
 
   window.addEventListener('keyup', (e) => keys.delete(e.code));
 
-  let isDragging = false;
-  let lastMouseX = 0;
-  let lastMouseY = 0;
-
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('mousedown', (e) => {
+  const banner = document.getElementById('mouse-tip')!;
+  const captured = () => document.pointerLockElement === canvas;
+  let sensitivity = 10;
+  try { sensitivity = THREE.MathUtils.clamp(Number(localStorage.getItem('cronic.camera')) || 10, 2, 20); } catch {}
+  let hintTimer = 0;
+  function hint(message: string, ms = 4000) {
+    clearTimeout(hintTimer);
+    banner.textContent = message;
+    hintTimer = window.setTimeout(() => { banner.textContent = ''; }, ms);
+  }
+  let dragButton = -1, travel = 0;
+  let fallback = !canvas.requestPointerLock;
+  let pending = false;
+  let firstDelta = false;
+  function dragHint() {
+    pending = false;
+    fallback = true;
+    hint('Drag to turn  ·  Tap to attack  ·  C retries mouse look');
+  }
+  async function capture() {
+    if (captured() || pending) return;
+    pending = true;
+    try { await canvas.requestPointerLock(); } catch { dragHint(); }
+  }
+  if (fallback) dragHint();
+  else hint('Click to steer  ·  Esc for cursor  ·  H for controls', 7000);
+  document.addEventListener('pointerlockerror', dragHint);
+  document.addEventListener('pointerlockchange', () => {
+    pending = false;
+    dragButton = -1;
+    if (captured()) {
+      firstDelta = true;
+      fallback = false;
+      hint('Move mouse to turn  ·  Click to attack  ·  Esc for cursor', 2800);
+    } else {
+      keys.clear();
+      lockedEnemyId = null;
+      hint('Click to steer  ·  Right-drag to look around');
+    }
+  });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('mousedown', e => {
     sound.unlock();
+    e.preventDefault();
     if (e.button === 1) {
-      e.preventDefault();
-      const next = enemyMgr.findNextLockTarget(player.position, lockedEnemyId);
-      lockedEnemyId = next ? next.id : null;
-      return;
+      manualTurn = 0;
+      lockedEnemyId = lockedEnemyId === null
+        ? enemyMgr.findNextLockTarget(player.position, null)?.id ?? null : null;
+    } else if (e.button === 0 && captured()) {
+      player.triggerBasicAttack(aimPoint());
+    } else if (e.button === 0 && !fallback) {
+      void capture();
+    } else if (!captured() && (e.button === 0 || e.button === 2)) {
+      dragButton = e.button;
+      travel = 0;
+    } else if (e.button === 2) {
+      player.triggerDash(computeCameraRelativeMove(), vfx);
     }
-    if (e.button === 0) {
-      player.triggerBasicAttack(getLockedPos());
-      return;
+  });
+  let manualTurn = 0;
+  window.addEventListener('mousemove', e => {
+    if (pending || (!captured() && dragButton < 0)) return;
+    const dx = e.movementX, dy = e.movementY;
+    // Some browsers report the cursor warp into the viewport as a full turn.
+    if (captured() && Math.max(Math.abs(dx), Math.abs(dy)) > 280) return;
+    if (captured() && firstDelta) {
+      firstDelta = false;
+      if (Math.abs(dx) > 100 || Math.abs(dy) > 100) return;
     }
-    isDragging = e.button === 2;
-    lastMouseX = e.clientX;
-    lastMouseY = e.clientY;
+    travel += Math.abs(dx) + Math.abs(dy);
+    if (!captured() && travel < 4) return;
+    if (lockedEnemyId !== null) {
+      manualTurn += dx;
+      if (Math.abs(manualTurn) > 22) lockedEnemyId = null;
+    } else manualTurn = 0;
+    const speed = sensitivity * 0.00029;
+    camYaw -= dx * speed;
+    camPitch = THREE.MathUtils.clamp(camPitch + dy * speed * 0.85, -0.62, 1.22);
   });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!isDragging) return;
-    const dx = e.clientX - lastMouseX;
-    const dy = e.clientY - lastMouseY;
-    lastMouseX = e.clientX;
-    lastMouseY = e.clientY;
-    camYaw -= dx * 0.006;
-    camPitch = THREE.MathUtils.clamp(camPitch + dy * 0.005, 0.06, 1.15);
+  window.addEventListener('mouseup', e => {
+    if (e.button !== dragButton) return;
+    if (dragButton === 0 && travel < 4) player.triggerBasicAttack(aimPoint());
+    dragButton = -1;
   });
-
-  window.addEventListener('mouseup', () => { isDragging = false; });
-  window.addEventListener('blur', () => { keys.clear(); isDragging = false; });
+  window.addEventListener('blur', () => {
+    keys.clear();
+    dragButton = -1;
+    if (captured()) document.exitPointerLock();
+  });
 
   canvas.addEventListener(
     'wheel',
@@ -322,25 +436,18 @@ async function initGame(): Promise<void> {
   });
 
   document.getElementById('btn-skill-f')!.addEventListener('click', () =>
-    player.triggerShurikenThrow(onShurikenHit, getLockedPos())
+    player.triggerShurikenThrow(onShurikenHit, aimPoint())
   );
   document.getElementById('btn-skill-e')!.addEventListener('click', () =>
-    player.triggerSkillE(onShurikenHit, getLockedPos())
+    player.triggerSkillE(onShurikenHit, aimPoint())
   );
+  document.getElementById('btn-skill-r')!.addEventListener('click', () => player.triggerStorm(vfx, onShurikenHit));
   document.getElementById('btn-skill-q')!.addEventListener('click', () => {
     if (player.triggerBurstQ()) shakeIntensity = 0.28;
   });
   btnUltimateEl.addEventListener('click', castUltimate);
   document.getElementById('btn-skill-dash')!.addEventListener('click', () => {
     player.triggerDash(computeCameraRelativeMove(), vfx);
-  });
-
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    composer.setSize(window.innerWidth, window.innerHeight);
-    bloomPass.setSize(window.innerWidth, window.innerHeight);
   });
 
   function updateCooldownBadge(el: HTMLElement, value: number): void {
@@ -356,7 +463,9 @@ async function initGame(): Promise<void> {
     const size = minimapCanvas.width;
     const cx = size / 2;
     const cy = size / 2;
-    const scale = (size * 0.44) / ISLAND_RADIUS;
+    const scale = (size * 0.44) / (city ? 112 : ISLAND_RADIUS);
+    const location = districtName(player.position.x, player.position.z);
+    if (district.textContent !== location) district.textContent = location;
 
     minimapCtx.clearRect(0, 0, size, size);
 
@@ -369,22 +478,60 @@ async function initGame(): Promise<void> {
 
     minimapCtx.beginPath();
     minimapCtx.arc(islandCx, islandCy, ISLAND_RADIUS * scale, 0, Math.PI * 2);
-    minimapCtx.fillStyle = 'rgba(74, 150, 72, 0.38)';
+    minimapCtx.fillStyle = enka ? 'rgba(46, 68, 108, 0.52)' : 'rgba(74, 150, 72, 0.38)';
     minimapCtx.fill();
-    minimapCtx.strokeStyle = 'rgba(134, 239, 172, 0.55)';
+    minimapCtx.strokeStyle = enka ? 'rgba(103, 232, 249, 0.65)' : 'rgba(134, 239, 172, 0.55)';
     minimapCtx.lineWidth = 1.5;
     minimapCtx.stroke();
 
-    minimapCtx.beginPath();
-    for (let x = -ISLAND_RADIUS; x <= ISLAND_RADIUS; x += 2) {
-      const mx = islandCx + x * scale;
-      const mz = islandCy + getRiverCenterZ(x) * scale;
-      if (x === -ISLAND_RADIUS) minimapCtx.moveTo(mx, mz);
-      else minimapCtx.lineTo(mx, mz);
+    minimapCtx.clip();
+    minimapCtx.translate(islandCx, islandCy);
+    minimapCtx.scale(scale,scale);
+    minimapCtx.fillStyle = enka ? '#1d4ed8' : '#358fae';
+    minimapCtx.fill(lake);
+    if (city) {
+      minimapCtx.fillStyle = 'rgba(217,178,121,0.6)';
+      minimapCtx.fillRect(-35,-112,70,89);
+      minimapCtx.strokeStyle = '#f2dfbb';
+      minimapCtx.lineWidth = 3;
+      minimapCtx.beginPath();
+      minimapCtx.arc(0,91,10,0,Math.PI*2);
+      minimapCtx.stroke();
+      minimapCtx.fillStyle = '#a75c45';
+      for (const side of [-1,1]) {
+        minimapCtx.fillRect(side*29-5,-108,10,78);
+        minimapCtx.fillRect(side*16-4,-94,8,64);
+      }
+      minimapCtx.fillStyle = '#f2dfbb';
+      minimapCtx.fillRect(-35,-24,70,3);
+      minimapCtx.fillRect(-4,-98,8,110);
+      minimapCtx.fillRect(-31,-54,62,6);
+      minimapCtx.fillRect(-31,-81,62,6);
+      minimapCtx.fillStyle = '#424f80';
+      minimapCtx.fillRect(-8,-112,16,16);
+      minimapCtx.fillStyle = '#ffdf84';
+      minimapCtx.fillRect(-3,-107,6,6);
+    } else if (enka) {
+      minimapCtx.fillStyle = 'rgba(216, 226, 242, 0.72)';
+      minimapCtx.fillRect(-3.6, -50, 7.2, 78);
+      minimapCtx.fillRect(-29, -27, 58, 6);
+      minimapCtx.fillRect(-31, -31, 12, 14);
+      minimapCtx.fillRect(19, -31, 12, 14);
+      minimapCtx.beginPath();
+      minimapCtx.arc(0, -24, 12.5, 0, Math.PI * 2);
+      minimapCtx.fill();
+      minimapCtx.strokeStyle = '#67e8f9';
+      minimapCtx.lineWidth = 1.8;
+      minimapCtx.stroke();
+      // Dainichi Mikoshi Helios Beacon
+      minimapCtx.beginPath();
+      minimapCtx.arc(0, -62, 11, 0, Math.PI * 2);
+      minimapCtx.fillStyle = '#facc15';
+      minimapCtx.fill();
+    } else {
+      minimapCtx.fillStyle = '#ead3a8';
+      minimapCtx.fillRect(-2.35, getRiverCenterZ(0)-getRiverHalfWidth(0)-1.8, 4.7, 2*(getRiverHalfWidth(0)+1.8));
     }
-    minimapCtx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-    minimapCtx.lineWidth = 4.5;
-    minimapCtx.stroke();
     minimapCtx.restore();
 
     for (const e of enemyMgr.enemies) {
@@ -406,7 +553,7 @@ async function initGame(): Promise<void> {
 
     minimapCtx.save();
     minimapCtx.translate(cx, cy);
-    minimapCtx.rotate(camYaw);
+    minimapCtx.rotate(-camYaw);
     minimapCtx.beginPath();
     minimapCtx.moveTo(0, 0);
     minimapCtx.arc(0, 0, 32, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42);
@@ -438,6 +585,7 @@ async function initGame(): Promise<void> {
     srTextEl.textContent = `SR: ${Math.round(player.stamina)} / ${player.maxStamina}`;
 
     updateCooldownBadge(cdEEl, player.cdSkillE);
+    updateCooldownBadge(cdStormEl, player.cdStorm);
     updateCooldownBadge(cdQEl, player.cdBurstQ);
     btnUltimateEl.style.setProperty('--charge', `${player.ultimateCharge}%`);
     btnUltimateEl.classList.toggle('ready', player.ultimateCharge >= 100);
@@ -457,9 +605,19 @@ async function initGame(): Promise<void> {
     }
 
     const phase = world.getTimePhaseLabel();
-    btnTimeEl.textContent =
-      phase === 'Day' ? '☀️ Day' : phase === 'Afternoon' ? '🌅 Afternoon' : '🌙 Night';
+    const phaseText = enka
+      ? phase === 'Day'
+        ? '☀️ Whitenight'
+        : phase === 'Afternoon'
+          ? '🌗 Eclipse'
+          : '🌙 Evernight'
+      : phase === 'Day'
+        ? '☀️ Day'
+        : phase === 'Afternoon'
+          ? '🌅 Afternoon'
+          : '🌙 Night';
 
+    if (btnTimeEl.textContent !== phaseText) btnTimeEl.textContent = phaseText;
     const boss = enemyMgr.enemies.find((e) => e.type === 'boss');
     if (boss && boss.position.distanceTo(player.position) < 38) {
       bossBarEl.classList.remove('hidden');
@@ -500,11 +658,12 @@ async function initGame(): Promise<void> {
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
-    const rawDt = Math.min(0.05, (now - lastTime) / 1000);
+    const frameTime = (now - lastTime) / 1000;
+    const rawDt = Math.min(0.05, frameTime);
     lastTime = now;
 
     fpsFrames++;
-    fpsTimer += rawDt;
+    fpsTimer += frameTime;
     if (fpsTimer >= 0.5) {
       fpsBadgeEl.textContent = `${Math.round(fpsFrames / fpsTimer)} FPS`;
       fpsFrames = 0;
@@ -513,7 +672,7 @@ async function initGame(): Promise<void> {
 
     if (hitStopTimer > 0) {
       hitStopTimer -= rawDt;
-      if (lowQuality) renderer.render(scene, camera); else composer.render();
+      if (composer) composer.render(); else renderer.render(scene, camera);
       return;
     }
 
@@ -538,6 +697,8 @@ async function initGame(): Promise<void> {
     world.update(dt, elapsed);
 
     const moveInput = computeCameraRelativeMove();
+    // Let the player look around before the first patrol advances.
+    if (!enteredCombat && (moveInput.lengthSq() || player.combatActive)) enteredCombat = true;
     const hitEvent = player.update(dt, moveInput, world.obstacles, vfx);
     if (hitEvent) {
       const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
@@ -551,7 +712,7 @@ async function initGame(): Promise<void> {
     }
 
     const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
-    if (lockedTarget && !isDragging) {
+    if (lockedTarget && dragButton < 0) {
       const dx = lockedTarget.position.x - player.position.x;
       const dz = lockedTarget.position.z - player.position.z;
       const desiredYaw = Math.atan2(-dx, -dz);
@@ -565,10 +726,13 @@ async function initGame(): Promise<void> {
     const casting = player.isCastingUltimate || enemyMgr.villainCasting;
     ultimateMood = THREE.MathUtils.damp(ultimateMood, casting ? 1 : 0, casting ? 4 : 2.5, dt);
     renderer.toneMappingExposure = EXPOSURE * (1 - 0.42 * ultimateMood);
-    const pitch = Math.max(camPitch, THREE.MathUtils.lerp(camPitch, 0.4, ultimateMood));
-    const distance = camDist + 3.8 * ultimateMood;
-    const horizDist = Math.cos(pitch) * distance;
-    const vertDist = Math.sin(pitch) * distance;
+    const viewPitch = Math.max(camPitch, THREE.MathUtils.lerp(camPitch, enka ? 0.16 : 0.4, ultimateMood));
+    // Enkanomiya's gates would end up between a high, distant camera and the fight.
+    const distance = camDist + (enka ? 1 : 3.8) * ultimateMood;
+    // Orbit a little above the ground, then tilt the view up independently.
+    const orbitPitch = Math.max(0.055, viewPitch);
+    const horizDist = Math.cos(orbitPitch) * distance;
+    const vertDist = Math.sin(orbitPitch) * distance;
     targetLookAt.set(player.position.x, player.position.y + 1.42, player.position.z);
     desiredCamPos.set(
       targetLookAt.x + Math.sin(camYaw) * horizDist,
@@ -584,15 +748,35 @@ async function initGame(): Promise<void> {
       shakeIntensity = 0;
     }
 
-    camera.position.lerp(desiredCamPos, Math.min(1, dt * 14));
+    camera.position.copy(desiredCamPos);
+    // Shorten the orbit at a facade before it can hide the hero.
+    const vx = camera.position.x - targetLookAt.x, vz = camera.position.z - targetLookAt.z;
+    const lengthSq = vx*vx + vz*vz;
+    let fraction = 1;
+    if (lengthSq > 0.01) for (const wall of cameraWalls) {
+      const dx = wall.x - targetLookAt.x, dz = wall.z - targetLookAt.z;
+      const r = wall.radius + 0.28;
+      if (Math.abs(dx) > Math.abs(vx)+r || Math.abs(dz) > Math.abs(vz)+r) continue;
+      const dot = vx*dx + vz*dz;
+      if (dot <= 0) continue;
+      const discriminant = dot*dot - lengthSq*(dx*dx + dz*dz - r*r);
+      if (discriminant > 0) fraction = Math.min(fraction, (dot-Math.sqrt(discriminant))/lengthSq);
+    }
+    // Move in immediately when a wall intervenes, then ease back out.
+    orbitFraction = Math.min(fraction, THREE.MathUtils.damp(orbitFraction, 1, 11, dt));
+    if (orbitFraction < 1) camera.position.lerp(targetLookAt, 1-Math.max(0.05, orbitFraction));
+    const eye = camera.position;
+    eye.y = Math.max(eye.y, getGroundHeight(eye.x, eye.z)+0.48);
+    const viewDistance = Math.max(0.01, Math.hypot(eye.x-targetLookAt.x, eye.z-targetLookAt.z));
+    targetLookAt.y += (Math.tan(orbitPitch) - Math.tan(viewPitch)) * viewDistance;
     camera.lookAt(targetLookAt);
 
-    enemyMgr.update(dt, player, camera, vfx);
+    enemyMgr.update(enteredCombat ? dt : 0, player, camera, vfx);
     enemyMgr.resolveCollisions(player, world.obstacles);
     vfx.update(dt, camera);
     updateHud();
 
-    if (lowQuality) renderer.render(scene, camera); else composer.render();
+    if (composer) composer.render(); else renderer.render(scene, camera);
     if (warmUpFrames > 0 && --warmUpFrames === 0) endWarmUp();
   }
 

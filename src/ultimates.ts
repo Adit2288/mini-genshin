@@ -20,12 +20,12 @@ export interface UltimateDef {
 }
 
 export const ULTIMATES: Record<UltimateId, UltimateDef> = {
-  overlord: { name: 'ABYSSAL HARVEST', hint: 'Jump over every wave', color: 0xc65cff, release: 1.5, damage: 270, exhausted: 2.2 },
-  ember: { name: 'FALL OF THE DRAGONHEART', hint: 'Get out of the great circle', color: 0xff5a26, release: 3.4, damage: 680, exhausted: 2.4 },
-  rime: { name: 'ABSOLUTE ZERO', hint: 'Reach a golden shelter', color: 0x6fd3ff, release: 3.4, damage: 680, exhausted: 2.4 },
-  void: { name: 'THE EYE DEVOURS', hint: 'Run from the eye', color: 0xb04dff, release: 3.4, damage: 680, exhausted: 2.4 },
-  warden: { name: 'EARTHSPLITTER', hint: '', color: 0xf0a050, release: 1.15, damage: 250, exhausted: 1.6 },
-  slime: { name: 'TIDAL BLOOM', hint: '', color: 0x38bdf8, release: 1.25, damage: 140, exhausted: 1.2 },
+  overlord: { name: 'ABYSSAL HARVEST', hint: 'Jump over every wave', color: 0xc65cff, release: 1.5, damage: 430, exhausted: 2.2 },
+  ember: { name: 'FALL OF THE DRAGONHEART', hint: 'Get out of the great circle', color: 0xff5a26, release: 3.4, damage: 1100, exhausted: 2.4 },
+  rime: { name: 'ABSOLUTE ZERO', hint: 'Reach a golden shelter', color: 0x6fd3ff, release: 3.4, damage: 1100, exhausted: 2.4 },
+  void: { name: 'THE EYE DEVOURS', hint: 'Run from the eye', color: 0xb04dff, release: 3.4, damage: 1100, exhausted: 2.4 },
+  warden: { name: 'EARTHSPLITTER', hint: '', color: 0xf0a050, release: 1.15, damage: 440, exhausted: 1.6 },
+  slime: { name: 'TIDAL BLOOM', hint: '', color: 0x38bdf8, release: 1.25, damage: 220, exhausted: 1.2 },
 };
 
 /** Hero ultimate. Duration, contact and reach are in `ATTACKS.ultimate`. */
@@ -34,7 +34,7 @@ export const HERO_ULTIMATE = {
   color: 0x7dd3fc,
   /** Lightning strikes before the sword lands, as fractions of the whole action. */
   ticks: [0.26, 0.36, 0.46, 0.56, 0.66],
-  tickDamage: 110,
+  tickDamage: 200,
 };
 
 /** Everything an ultimate may touch. */
@@ -269,8 +269,9 @@ abstract class EnemyUltimate extends Effect {
     return p.y - surfaceY(p.x, p.z);
   }
 
-  protected hurt(damage: number, from: THREE.Vector3): void {
-    if (!this.stage.player.isDefeated) this.stage.player.takeDamage(damage, this.stage.vfx, from);
+  /** A slime's tap just before must not shield the player from the main hit. */
+  protected hurt(damage: number, from: THREE.Vector3, piercing = true): void {
+    if (!this.stage.player.isDefeated) this.stage.player.takeDamage(damage, this.stage.vfx, from, piercing);
   }
 
   protected hover(height: number): void {
@@ -362,7 +363,7 @@ class DragonheartFall extends EnemyUltimate {
     this.hover(this.t < this.def.release ? 0.9 : 0);
     if (this.t > this.nextSmall && this.t < this.def.release - 0.9) {
       this.nextSmall += 0.55;
-      this.drop(this.stage.player.position, 1.7, 170, 1.1);
+      this.drop(this.stage.player.position, 1.7, 290, 1.1);
     }
     this.rocks = this.rocks.filter((rock) => {
       const { u } = rock.field;
@@ -388,7 +389,7 @@ class DragonheartFall extends EnemyUltimate {
       vfx.spawnParticles(rock.center.clone().setY(rock.center.y + 0.5), big ? 0xff8a3c : this.def.color, big ? 46 : 10, big ? 15 : 7);
       this.stage.shake(big ? 0.9 : 0.16);
       sound.playUltimateImpact(big ? 1 : 0.35);
-      if (this.distanceTo(rock.center) <= rock.radius && this.airHeight() < (big ? 6 : 1.6)) this.hurt(rock.damage, rock.center);
+      if (this.distanceTo(rock.center) <= rock.radius && this.airHeight() < (big ? 6 : 1.6)) this.hurt(rock.damage, rock.center, big);
       this.discard(rock.body);
       return true;
     });
@@ -409,7 +410,7 @@ class AbsoluteZero extends EnemyUltimate {
   constructor(caster: Caster, stage: Stage, def: UltimateDef) {
     super(caster, stage, def);
     this.field = new GroundField(this.center, AbsoluteZero.REACH, def.color);
-    this.field.u.uFill.value = 0.62;
+    this.field.u.uFill.value = 0.85;
     this.field.u.uColor.value.setHex(0x3f9fe0);
     this.root.add(this.field.mesh);
     this.placeShelters();
@@ -417,6 +418,8 @@ class AbsoluteZero extends EnemyUltimate {
       this.field.u.uSafe.value[i].set(s.x - this.center.x, s.z - this.center.z, AbsoluteZero.SHELTER);
       const light = beam(AbsoluteZero.SHELTER, AbsoluteZero.SHELTER, 5, 0xffb03a, 0.4);
       light.position.copy(s);
+      // Invisible from inside, so it never tints the whole view.
+      light.material.side = THREE.FrontSide;
       this.lights.push(light);
       this.root.add(light);
     });
@@ -427,10 +430,10 @@ class AbsoluteZero extends EnemyUltimate {
     const start = Math.random() * Math.PI * 2;
     const open = (x: number, z: number, strict: boolean) =>
       Math.hypot(x, z) < ISLAND_RADIUS - 5 && riverDepth(x, z) < (strict ? 0.05 : 0.6) &&
-      (!strict || this.stage.obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + 1.6)) &&
+      (!strict || this.stage.obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + 1.6 && this.clearPath(o, x, z))) &&
       this.shelters.every((s) => Math.hypot(s.x - x, s.z - z) > 5);
     for (const strict of [true, false]) {
-      for (const distance of [5.5, 6.5, 4.5]) {
+      for (const distance of [5.5, 6.5, 4.5, 3.5]) {
         for (let k = 0; k < 18 && this.shelters.length < 3; k++) {
           const a = start + (k / 18) * Math.PI * 2;
           const x = this.center.x + Math.cos(a) * distance;
@@ -442,6 +445,14 @@ class AbsoluteZero extends EnemyUltimate {
     }
     // Nowhere suitable: shelter the player where they stand instead of forcing a hit.
     this.shelters.push(new THREE.Vector3(this.center.x, surfaceY(this.center.x, this.center.z), this.center.z));
+  }
+
+  /** Whether a straight run from the player to the spot misses the obstacle. */
+  private clearPath(o: Obstacle, x: number, z: number): boolean {
+    const dx = x - this.center.x;
+    const dz = z - this.center.z;
+    const along = clamp01(((o.x - this.center.x) * dx + (o.z - this.center.z) * dz) / (dx * dx + dz * dz));
+    return Math.hypot(this.center.x + dx * along - o.x, this.center.z + dz * along - o.z) > o.radius + 0.5;
   }
 
   private freeze(): void {
@@ -663,7 +674,7 @@ class TidalBloom extends EnemyUltimate {
     if (this.distanceTo(center) <= TidalBloom.RADIUS && this.airHeight() < 1.2) this.hurt(this.def.damage, center);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      vfx.spawnEnemyOrb(center, new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), this.def.color, 70, this.stage.orbHit);
+      vfx.spawnEnemyOrb(center, new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), this.def.color, 115, this.stage.orbHit);
     }
     sound.playUltimateImpact(0.35);
     return true;

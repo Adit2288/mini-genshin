@@ -1,38 +1,40 @@
-# Cronic — Character & Combat Upgrade
+# Cronic 3.0
 
-This is a complete source copy of your uploaded mini-genshin-3d project, with the character/combat upgrade applied. Extract it into a NEW folder so you can compare it with your original.
-
-Vita is the playable hero and Darkness Shibu is the boss.
+Pick Enkanomiya, Windhaven, Sakura Isle or Wisteria Peak. Vita is the playable hero. Four bosses rotate across waves.
 
 ## Run on Windows
 
-Install Node.js if it is not already installed. Open this folder in VS Code, open Terminal, and run:
+Install Node.js 22.12 or later. Double-click `RUN_WINDOWS.bat` or run these commands in the project folder.
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
-Open the address Vite prints. Blender is NOT needed to run or edit the game code. You can also double-click `RUN_WINDOWS.bat` after installing Node.js.
+Open the address Vite prints. You can play without Blender.
 
-For the lighter graphics mode, add `?quality=low` to the address, for example:
+On a lower-spec PC, click **Graphics · High** on the menu to switch to **Performance**, or open this address if Vite uses port 5173.
 
-http://127.0.0.1:5173/?quality=low
+http://127.0.0.1:5173/?map=enkanomiya&quality=low
 
 This disables real-time shadows and the bloom pass and limits pixel density. It does not reduce the character animation quality. Performance still depends on the device and browser.
 
 ## Controls
 
 - WASD / arrows: move.
-- Left mouse button / J: sword attack. Press again during a strike to queue the next strike.
-- Right mouse drag: orbit camera; mouse wheel: zoom.
+- Click once in the world to capture the mouse. Move it to look around. Hold W to steer as you turn.
+- Press Esc to use menus. C toggles mouse capture. The wheel zooms and − / + adjust mouse speed.
+- Left click while captured or press J to attack. Turn and click again during a swing to aim the next strike.
+- Right click while captured to dodge. When the cursor is free, hold the right button and drag to turn.
+- If the browser blocks mouse capture, drag to turn and tap to attack. Press C to retry.
 - F: throw shuriken from the left hand.
 - E: electro sword skill and projectile fan.
-- Q: elemental burst.
-- R: ultimate, once the ring around the button is full. Landing hits fills it.
+- Q triggers Tempest Burst.
+- R activates Storm Ward. It restores up to 750 HP, blocks damage for 1.2 seconds and launches 12 blades. The cooldown is 12 seconds.
+- X: ultimate, once the ring around the button is full. Landing hits fills it.
 - Shift: dodge. Attacks have a brief commitment phase; a dodge requested near its end is buffered.
 - Space: jump; press again in the air to toggle the glider.
-- Tab / middle mouse button: cycle target lock.
+- Tab cycles targets. Middle click locks or releases. Turn horizontally to break the lock.
 - H: help; M: sound; T: time of day.
 
 ## Maps
@@ -41,12 +43,24 @@ Choose a map on the start screen. The **Maps** button in the game goes back ther
 
 | Map | `?map=` | Setting |
 | :--- | :--- | :--- |
+| Enkanomiya | `enkanomiya` | Subterranean Byakuyakoku Greek ruins, chained floating islands, Spirit Manta Rays, Serpent's Heart & Dainichi Mikoshi artificial sun (`Whitenight` / `Evernight`) |
+| Windhaven | `windhaven` | Lake, city gates, markets, windmills and cathedral |
 | Sakura Isle | `island` | Cherry trees, stone bridge, ruined courtyard |
 | Wisteria Peak | `wisteria` | Mountain sanctuary: flower tunnel, red bridge, stairs, summit courtyard and pagoda |
 
-Links can skip the start screen and combine options: http://localhost:5173/?map=wisteria&villain=ember
+Try `?map=enkanomiya`, `?map=windhaven&quality=low`, or `?map=wisteria&villain=ember` after the local URL to start directly.
 
-Ground shape for both maps is in `src/terrain.ts`. The scenery of Wisteria Peak is in `src/wisteria.ts`. Both maps share the same river and bridge position, because enemy movement and swimming depend on it. Menu pictures are in `public/maps/`.
+### Explore Enkanomiya
+
+The patrol waits until you move or fight. Follow the inlaid path, cross the bridge and climb the stairs to the round chamber. The boss guards the floor seal. The paths on both sides lead to the archives. Continue up the far staircase to reach the tower. The distant chained islands are scenery.
+
+Press T to switch between Evernight and Whitenight. The light stays in the selected state until you change it again. This original level expands the ruins included in the uploaded project.
+
+### Explore Windhaven
+
+Head north from spawn to Dawn Bridge. The first patrol guards the crossing. Follow the blue-edged avenue through Sun Gate to the fountain and market, then climb the first stairs to fight the boss in High Court. The second climb leads to Star Cathedral. Buildings are exterior scenery. The south trail leads to Sunring Ruins.
+
+`src/terrain.ts` defines the ground and water for each map. `src/world.ts` builds shared scenery, `src/wisteria.ts` builds the sanctuary and `src/windhaven.ts` builds the city. Map images live in `public/maps/`.
 
 ## Villains
 
@@ -95,13 +109,13 @@ Names, warning times and damage are at the top of `src/ultimates.ts`. The hero's
 - Buffered combo inputs and short buffered ability/dodge inputs; cancelled attacks cannot leave pending hits.
 - Player hurt interrupts attacks, heavy hits stagger, defeat has a visible transition and delayed respawn.
 - Enemy recoil, poise on the boss, smooth knockback, death transitions, obstacle/body separation and height-aware hit checks.
-- Mouse attacks trigger on press, with camera drag on the right button.
+- Mouse look, camera-relative movement and aiming work across all four maps.
 
 ## Validation
 
 Run `npm test` for the CPU animation/controller regression suite, then `npm run build` for a production build. The tests load the real character skeleton and meshes with plain materials so they do not need a GPU or image decoder.
 
-Animation poses were also inspected through CPU 3D renders. This is not a measured FPS result or an end-to-end browser gameplay test. The local browser executable was unavailable, so live shader rendering, camera feel, audio and performance should be checked on your PC.
+See [validation notes](./VALIDATION.md) for browser checks and limitations.
 
 ## Useful files
 
@@ -113,5 +127,3 @@ Animation poses were also inspected through CPU 3D renders. This is not a measur
 - `src/assets.ts`: weapon preparation.
 - `tests/regression.ts`: behavior and real-rig regression checks.
 - `scripts/build_motions.py`: optional reproducible animation bake from the licensed source packs.
-
-The existing world and encounters are retained. This is a substantial combat/animation upgrade, not a complete recreation of Genshin Impact. The new animations are a practical starting set; model-specific garment intersections, extreme poses, final strike contact markers and camera tuning still benefit from in-game review. Foot grounding is a root-height correction, not a full two-leg IK solver.

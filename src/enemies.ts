@@ -7,7 +7,7 @@ import { buildCharacterClips, buildKnightReactions, LOOPING_MOTIONS, MotionKey }
 import type { Obstacle } from './world';
 type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
-import { getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
+import { getActiveMap, getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
 import { sound } from './audio';
@@ -15,15 +15,15 @@ import { castUltimate, Effect, Stage, UltimateId, ULTIMATES } from './ultimates'
 import { Costume, dressVillain, VILLAINS, VillainDef, villainForWave, VillainId } from './villains';
 
 const eliteMoves = {
-  charge:   { windup: 0.85, active: 0.52, speed: 13, recovery: 1.0, radius: 1.55, damage: 235 },
-  hammer:   { windup: 0.76, active: 0.26, speed: 2, recovery: 1.15, radius: 3.1, damage: 225 },
-  scythe:   { windup: 0.47, active: 0.22, speed: 4, recovery: 0.72, radius: 3.1, damage: 175 },
-  slam:     { windup: 0.9, active: 0.42, speed: 4, recovery: 1.1, radius: 4.1, damage: 265 },
-  crescent: { windup: 0.78, active: 0.2, speed: 0, recovery: 0.68, radius: 1, damage: 155 },
-  rush:     { windup: 0.68, active: 0.5, speed: 14, recovery: 0.4, radius: 1.6, damage: 145 },
+  charge:   { windup: 0.85, active: 0.52, speed: 13, recovery: 1.0, radius: 1.55, damage: 423 },
+  hammer:   { windup: 0.76, active: 0.26, speed: 2, recovery: 1.15, radius: 3.1, damage: 405 },
+  scythe:   { windup: 0.47, active: 0.22, speed: 4, recovery: 0.72, radius: 3.1, damage: 315 },
+  slam:     { windup: 0.9, active: 0.42, speed: 4, recovery: 1.1, radius: 4.1, damage: 477 },
+  crescent: { windup: 0.78, active: 0.2, speed: 0, recovery: 0.68, radius: 1, damage: 279 },
+  rush:     { windup: 0.68, active: 0.5, speed: 14, recovery: 0.4, radius: 1.6, damage: 261 },
   // Villain signatures
-  eruption: { windup: 0.7, active: 0.25, speed: 0, recovery: 1.0, radius: 2.1, damage: 190 },
-  volley:   { windup: 0.85, active: 0.2, speed: 0, recovery: 0.85, radius: 1, damage: 125 },
+  eruption: { windup: 0.7, active: 0.25, speed: 0, recovery: 1.0, radius: 2.1, damage: 342 },
+  volley:   { windup: 0.85, active: 0.2, speed: 0, recovery: 0.85, radius: 1, damage: 225 },
   blink:    { windup: 0.6, active: 0.05, speed: 0, recovery: 0.4, radius: 2.4, damage: 0 },
 } as const;
 /** Angles of the projectiles in a volley, in radians. */
@@ -137,6 +137,32 @@ export class EnemyManager {
   }
 
   private spawnWave(wave: number): void {
+    if (getActiveMap() === 'windhaven') {
+      // Camp 1: Bridge crossing patrol
+      this.spawnSlime(-2.4, 4.5);
+      this.spawnSlime(2.4, 5.2);
+      this.spawnHammerBrute(1.65, 1.5);
+
+      // Camp 2: Market and cathedral court
+      this.spawnHammerBrute(1.5, -48);
+      if (wave >= 2) this.spawnSlime(5.5, -51);
+      if (wave >= 3) this.spawnHammerBrute(6.5, -77);
+      this.spawnUltimateBoss(0, -78, wave);
+      return;
+    }
+    if (getActiveMap() === 'enkanomiya') {
+      // Camp 1: The Narrows / Bridge of Helios south approach (dry ground, flanking sightline)
+      this.spawnSlime(-3.8, 7.8);
+      this.spawnSlime(3.8, 8.4);
+      this.spawnHammerBrute(-2.4, 8.8);
+
+      // Camp 2: The Serpent's Heart ritual dais (z = -24)
+      this.spawnHammerBrute(-5.8, -19.5);
+      if (wave >= 2) this.spawnSlime(5.8, -19.5);
+      if (wave >= 3) this.spawnHammerBrute(6.2, -27.5);
+      this.spawnUltimateBoss(0, -24.0, wave);
+      return;
+    }
     // Camp 1: Bridge Crossing Patrol (z = 2..6)
     this.spawnSlime(-3.5, 4.5);
     this.spawnSlime(3.5, 5.2);
@@ -175,7 +201,7 @@ export class EnemyManager {
       nearest.type === 'boss'
         ? `Defeat ${nearest.name}`
         : nearest.type === 'hammer'
-        ? 'Defeat the Gate Warden'
+        ? `Defeat the ${nearest.name}`
         : 'Clear Slime Camp';
     return { label, distance: dist };
   }
@@ -202,7 +228,11 @@ export class EnemyManager {
       const e = alive[i];
       if (Math.abs(e.position.y - player.position.y) < 1.8) separate(e.position, player.position, e.radius + 0.4, 0.65);
       for (let j = i + 1; j < alive.length; j++) separate(e.position, alive[j].position, (e.radius + alive[j].radius) * 0.85, 0.5);
-      for (const o of obstacles) separate(e.position, new THREE.Vector3(o.x, 0, o.z), e.radius * 0.7 + o.radius, 1);
+      for (const o of obstacles) {
+        const limit = e.radius * 0.7 + o.radius;
+        if (Math.abs(e.position.x - o.x) < limit && Math.abs(e.position.z - o.z) < limit)
+          separate(e.position, new THREE.Vector3(o.x, 0, o.z), limit, 1);
+      }
       if (e.type === 'slime' && riverDepth(e.position.x, e.position.z) > 0.2) {
         e.position.y = WATER_LEVEL - 0.18 + 0.09 * Math.sin(e.hopPhase);
       } else if (e.type !== 'slime') e.position.y = getGroundHeight(e.position.x, e.position.z);
@@ -270,8 +300,8 @@ export class EnemyManager {
       group,
       visualRoot,
       position: group.position,
-      hp: 650,
-      maxHp: 650,
+      hp: 900,
+      maxHp: 900,
       radius: 0.85,
       aura: 'hydro',
       hitFlash: 0,
@@ -408,15 +438,15 @@ export class EnemyManager {
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'hammer',
-      name: 'Gate Warden',
+      name: z < -30 ? 'City Warden' : 'Gate Warden',
       ultimateId: 'warden',
       ultimateTimer: 0,
       homePos: new THREE.Vector3(x, gy, z),
       group,
       visualRoot,
       position: group.position,
-      hp: 1350,
-      maxHp: 1350,
+      hp: 2500,
+      maxHp: 2500,
       radius: 1.05,
       aura: 'none',
       hitFlash: 0,
@@ -511,7 +541,7 @@ export class EnemyManager {
     group.add(teleRing);
     this.scene.add(group);
 
-    const hpScaled = villain.hp + (wave - 1) * 550;
+    const hpScaled = villain.hp * 2 + (wave - 1) * 550;
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'boss',
@@ -955,16 +985,22 @@ export class EnemyManager {
     if (e.attackCooldown <= 0 && (inReach || atRange)) {
       const signature = boss ? e.villain?.signature : null;
       // Every third attack (every second one once awakened) is the villain's signature.
+      // Alternate the normal signature with a second pattern as each elite ramps up.
       const special = signature && turn % (e.phase2Triggered ? 2 : 3) === 1;
-      const next: EliteMove = special ? signature : inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
+      const secondary: EliteMove = signature === 'volley' ? 'eruption'
+        : signature === 'blink' ? 'volley' : signature === 'eruption' ? 'rush'
+        : boss ? 'volley' : 'eruption';
+      const useSecondary = turn % 4 === 2;
+      const next: EliteMove = useSecondary ? secondary : special ? signature : inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
         : boss ? (e.phase2Triggered && turn % 2 === 0 ? 'rush' : 'crescent') : 'charge';
       e.attackCount = turn + 1;
       this.beginEliteMove(e, next, dir);
-    } else if (dist < 28 && !inReach) {
+    } else if (dist < (getActiveMap() === 'windhaven' ? (boss ? 22 : 16) : getActiveMap() === 'enkanomiya' ? 34 : 28) && !inReach) {
       const oppositeBank = (player.position.z - getRiverCenterZ(player.position.x)) *
         (e.position.z - getRiverCenterZ(e.position.x)) < 0;
       if (oppositeBank && Math.abs(e.position.x) > 1.6) {
-        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * 6 - e.position.z).normalize();
+        const approachOffset = getActiveMap() === 'windhaven' ? 16 : getActiveMap() === 'enkanomiya' ? 9.5 : 6;
+        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * approachOffset - e.position.z).normalize();
         e.group.rotation.y = Math.atan2(dir.x, dir.z);
       }
       e.position.addScaledVector(dir, (boss ? e.villain?.speed ?? 3.6 : 2.9) * dt);
@@ -1099,7 +1135,7 @@ export class EnemyManager {
           e.visualRoot.scale.set(0.82, 1.28, 0.82);
           e.position.addScaledVector(e.lungeDir, 12.5 * dt);
           if (this.canHitPlayer(e, player, 1.35)) {
-            player.takeDamage(115, vfx, e.position);
+            player.takeDamage(185, vfx, e.position);
             e.state = 'recover';
             e.stateTimer = 0.6;
             e.attackCooldown = 2.0;
@@ -1119,7 +1155,10 @@ export class EnemyManager {
             // Spit Hydro Orb from mid-range!
             if (dist > 5.0 && dist < 13.0 && e.attackCooldown <= 0) {
               e.attackCooldown = 3.1;
-              vfx.spawnEnemyOrb(e.position, toPlayer, 0x38bdf8, 85, checkOrbHitPlayer);
+              for (const angle of [-0.22, 0, 0.22]) {
+                const direction = toPlayer.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+                vfx.spawnEnemyOrb(e.position, direction, 0x38bdf8, 140, checkOrbHitPlayer);
+              }
             }
           } else if (dist <= 3.0 && e.attackCooldown <= 0) {
             e.state = 'windup';

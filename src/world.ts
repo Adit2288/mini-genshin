@@ -11,9 +11,11 @@ import {
   getToonGradientMap,
 } from './toon';
 import {
-  getActiveMap, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
-  getTrailCenterX, ISLAND_RADIUS, SUMMIT, WATER_LEVEL,
+  ENKA, getActiveMap, inTown, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
+  getTrailCenterX, ISLAND_RADIUS, isEnkanomiyaPaved, SUMMIT, WATER_LEVEL,
 } from './terrain';
+import { buildEnkanomiya, enkanomiyaPalette } from './enkanomiya';
+import { buildWindhaven } from './windhaven';
 import { buildWisteriaPeak, isSanctuaryPaved, wisteriaPalette, WISTERIA_TREES } from './wisteria';
 
 export * from './terrain';
@@ -24,6 +26,7 @@ export interface Obstacle {
   x: number;
   z: number;
   radius: number;
+  blocksCamera?: boolean;
 }
 
 /** Colours and strengths for one time of day. */
@@ -95,16 +98,19 @@ function scatterInstancedModel(
   }
 }
 
-export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandles {
+export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality = false): WorldHandles {
   const rand = seededRandom(303);
   const obstacles: Obstacle[] = [];
+  const city = getActiveMap() === 'windhaven';
   const onPeak = getActiveMap() === 'wisteria';
+  const enka = getActiveMap() === 'enkanomiya';
 
   const leafSprays = new LeafSprays(seededRandom(911));
   const identity = new THREE.Matrix4();
   const grassTex = getGrassTexture();
-  grassTex.repeat.set(12, 12);
+  grassTex.repeat.setScalar(city ? 33 : 12);
   const stoneTex = getStoneTexture();
+  if (enka) stoneTex.repeat.setScalar(68);
 
   // 1. Atmospheric Sky Dome + Stars + Distance Fog
   const fog = new THREE.FogExp2(0xdbf0ff, 0.0042);
@@ -116,6 +122,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     midColor: { value: new THREE.Color(0x7dd3fc) },
     horizonColor: { value: new THREE.Color(0xe0f2fe) },
     starAlpha: { value: 0.0 },
+    abyssSky: {value: enka},
   };
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -134,6 +141,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       uniform vec3 midColor;
       uniform vec3 horizonColor;
       uniform float starAlpha;
+      uniform bool abyssSky;
       varying vec3 vWorldPos;
       float hash(vec3 p) {
         p = fract(p * 0.3183099 + 0.1);
@@ -145,7 +153,16 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
         float h = dir.y;
         vec3 col = mix(horizonColor, midColor, smoothstep(-0.08, 0.25, h));
         col = mix(col, topColor, smoothstep(0.25, 0.82, h));
-        if (starAlpha > 0.01 && h > 0.05) {
+        if (abyssSky) {
+          float a = atan(dir.z, dir.x);
+          float rays = pow(max(0., .5 + .23*cos(21.*a+2.*h) + .18*sin(39.*a) + .12*cos(73.*a)), 3.);
+          col += vec3(.028,.16,.25) * rays * (1.-smoothstep(.1,.77,h));
+          col += vec3(.08,.25,.41) * exp(-9.*abs(h-.075));
+          vec3 tile = dir * 155.;
+          float sparkle = hash(floor(tile));
+          float pt = max(0.,1. - length(fract(tile)-.5)*2.3);
+          col += vec3(.48,.8,1.) * pt * step(.981,sparkle) * starAlpha;
+        } else if (starAlpha > 0.01 && h > 0.05) {
           float s = hash(floor(dir * 220.0));
           if (s > 0.993) {
             col += vec3(0.95, 0.97, 1.0) * starAlpha * smoothstep(0.05, 0.28, h) * 1.4;
@@ -176,25 +193,29 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = 160;
-  const d = 56;
+  sunLight.shadow.camera.far = city ? 215 : enka ? 195 : 160;
+  const d = city ? 78 : enka ? 72 : 56;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
   sunLight.shadow.bias = -0.0005;
-  scene.add(sunLight);
+  if (city) sunLight.target.position.z = -35;
+  if (enka) sunLight.target.position.set(0, 2, -20);
+  scene.add(sunLight, sunLight.target);
 
   // 3. Large Rolling Terrain Mesh with Vertex Splatting (Grass + Dirt Trail + Sandy Riverbank)
-  const topGeo = new THREE.PlaneGeometry(2, 2, 128, 128);
+  const resolution = city ? (lowQuality ? 196 : 256) : enka ? (lowQuality ? 120 : 148) : 128;
+  const topGeo = new THREE.PlaneGeometry(2, 2, resolution, resolution);
   topGeo.rotateX(-Math.PI / 2);
   const posAttr = topGeo.attributes.position;
   const colorArr = new Float32Array(posAttr.count * 3);
 
-  const cGrass = new THREE.Color(0x90ad79);
-  const cDirt = new THREE.Color(0xc29b6b);
-  const cSand = new THREE.Color(0xd1bc92);
-  const cStone = new THREE.Color(0x9ca3af);
+  const cGrass = new THREE.Color(enka ? 0x6f7f99 : city ? 0xa7ca88 : 0x90ad79);
+  const cDirt = new THREE.Color(enka ? 0xcbd5e1 : 0xc29b6b);
+  const cSand = new THREE.Color(enka ? 0x45738a : 0xd1bc92);
+  const cStone = new THREE.Color(enka ? 0xdde5f2 : city ? 0xe5e4dc : 0x9ca3af);
+  const cSlate = new THREE.Color(0x3e4b63);
   const cTmp = new THREE.Color();
   const cPetals = new THREE.Color(0xe5a3c4);
 
@@ -210,12 +231,12 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
     const riverDist = Math.abs(vz - getRiverCenterZ(vx));
     const halfW = getRiverHalfWidth(vx);
-    const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - halfW * 0.4) / 2.8));
+    const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - (city ? halfW + 0.6 : halfW * 0.4)) / 2.8));
 
     const trailDist = Math.abs(vx - getTrailCenterX(vz));
     const trailMix =
-      vz > -22 && vz < 29 && riverDist > halfW + 1.1
-        ? Math.max(0, 1 - trailDist / 2.6)
+      (city ? vz > -115 && vz < 105 : enka ? vz > -51 && vz < 31 : vz > -22 && vz < 29) && riverDist > halfW + 1.1
+        ? Math.max(0, 1 - trailDist / (city ? 4.8 : enka ? 4.2 : 2.6))
         : 0;
 
     const ruinFloorMix = Math.max(0, 1 - Math.hypot(vx, vz + 20) / 9.5);
@@ -223,7 +244,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     cTmp.copy(cGrass);
     cTmp.lerp(cDirt, trailMix * 0.85);
     cTmp.lerp(cSand, bankMix);
-    if (onPeak) {
+    if (enka) {
+      const steep = Math.hypot(getTerrainOnlyHeight(vx + 0.5, vz) - gh, getTerrainOnlyHeight(vx, vz + 0.5) - gh) * 2;
+      cTmp.lerp(cSlate, THREE.MathUtils.smoothstep(steep, 0.45, 1.05) * 0.8);
+      if (isEnkanomiyaPaved(vx, vz)) cTmp.lerp(cStone, 0.86);
+      const altarRing = Math.abs(Math.hypot(vx, vz - ENKA.altarZ) - (ENKA.altarRadius - 1.2));
+      if (altarRing < 1.2) cTmp.lerp(new THREE.Color(0xeab308), (1 - altarRing / 1.2) * 0.45);
+    } else if (onPeak) {
       // Paving along the axis, bare rock on steep ground, fallen petals under the trees.
       const steep = Math.hypot(getTerrainOnlyHeight(vx + 0.5, vz) - gh, getTerrainOnlyHeight(vx, vz + 0.5) - gh) * 2;
       let petals = 0;
@@ -231,6 +258,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       cTmp.lerp(cPetals, Math.max(0, petals) * 0.75);
       cTmp.lerp(cStone, THREE.MathUtils.smoothstep(steep, 0.55, 1.1) * 0.75);
       cTmp.lerp(cStone, 0.8 * (1 - THREE.MathUtils.smoothstep(Math.hypot(vx, vz - SUMMIT.courtZ), 8.5, 10.5)));
+    } else if (city) {
+      const street = Math.min(Math.abs(vx) - 4.5, Math.abs(Math.abs(vx) - 25) - 2.4,
+        Math.abs(vz + 51) - 3, Math.abs(vz + 66) - 3, Math.hypot(vx, vz + 51) - 12,
+        Math.hypot(vx, vz + 78) - 14);
+      const paving = inTown(vx, vz) ? 1 - THREE.MathUtils.smoothstep(street, 0, 1.5) : 0;
+
+      cTmp.lerp(cStone, paving);
     } else {
       cTmp.lerp(cStone, ruinFloorMix * 0.72);
     }
@@ -242,7 +276,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   topGeo.computeVertexNormals();
 
   const terrainMat = new THREE.MeshToonMaterial({
-    map: grassTex,
+    map: enka ? stoneTex : grassTex,
     vertexColors: true,
     gradientMap: getToonGradientMap(),
   });
@@ -251,7 +285,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   scene.add(terrainMesh);
 
   // Rocky Underside
-  const rockMat = createToonMaterial(0x525b68, { map: stoneTex });
+  const rockMat = createToonMaterial(enka ? 0x263044 : 0x525b68, { map: stoneTex });
   const cliff = new THREE.CylinderGeometry(ISLAND_RADIUS, ISLAND_RADIUS * 0.91, 1, 192, 1, true);
   const rim = cliff.attributes.position;
   for (let i = 0; i < rim.count; i++) {
@@ -274,7 +308,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   scene.add(underMesh);
 
   // 4. Flowing Animated River
-  const riverGeo = new THREE.PlaneGeometry(ISLAND_RADIUS * 2.02, 1, 96, 18);
+  const riverGeo = new THREE.PlaneGeometry(ISLAND_RADIUS * 2.02, 1, city ? 180 : 96, city ? 32 : 18);
   riverGeo.rotateX(-Math.PI / 2);
   const rPos = riverGeo.attributes.position;
   for (let i = 0; i < rPos.count; i++) {
@@ -295,7 +329,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     uTime: { value: 0 },
     uShallowColor: { value: new THREE.Color(0x80b9ab) },
     uDeepColor: { value: new THREE.Color(0x286a78) },
-    uFoamColor: { value: new THREE.Color(0xe0f2fe) },
+    uFoamColor: { value: new THREE.Color(enka ? 0x88efff : 0xe0f2fe) },
+    abyssWater: {value: enka},
   };
   const riverMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -319,6 +354,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       uniform vec3 uShallowColor;
       uniform vec3 uDeepColor;
       uniform vec3 uFoamColor;
+      uniform bool abyssWater;
       varying vec2 vUv;
       varying vec3 vWorld;
       void main() {
@@ -330,6 +366,11 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
         float sparkle = smoothstep(0.75, 0.96, ripple);
         float bankFoam = smoothstep(0.72, 0.95, edge + ripple * 0.08);
         vec3 col = mix(base, uFoamColor, clamp(sparkle * 0.09 + bankFoam * 0.24, 0.0, 1.0));
+        if(abyssWater) {
+          float shine = exp(-abs(vWorld.x + ripple*1.65)*.39);
+          col = mix(uDeepColor,uShallowColor, .15+.42*edge+.11*ripple);
+          col += (shine * (.18 + .58*sparkle) + .38*bankFoam + .1*sparkle) * uFoamColor;
+        }
         float alpha = mix(0.81, 0.18, smoothstep(0.82, 1.0, edge));
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
@@ -346,6 +387,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   const lanternCores: THREE.MeshBasicMaterial[] = [];
 
   const peak = onPeak ? buildWisteriaPeak({ scene, obstacles, lanternLights }) : null;
+  const abyss = enka ? buildEnkanomiya({ scene, obstacles, lanternLights, lowQuality }) : null;
 
   function buildIslandLandmarks(): void {
     // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
@@ -502,7 +544,55 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
     }
   }
-  if (!onPeak) buildIslandLandmarks();
+  if (!onPeak && !city && !enka) buildIslandLandmarks();
+  const turnMills = city ? buildWindhaven(scene, obstacles, getGroundHeight, WATER_LEVEL) : null;
+  if (city) {
+    // The south trail ends at a broken stone circle with an opening facing town.
+    const ruins = pack.columns.map(() => [] as {pos: THREE.Vector3; rotY: number; scale: number}[]);
+    for (let i = 1; i < 14 && ruins.length; i++) {
+      const angle = i*Math.PI/7;
+      const x = 10*Math.sin(angle), z = 91-10*Math.cos(angle);
+      const scale = 1.18 + 0.32*Math.sin(i*7);
+      ruins[(i%4 === 0 ? 0 : i)%ruins.length].push({
+        pos: new THREE.Vector3(x,getGroundHeight(x,z)-0.25,z), rotY:angle, scale
+      });
+      obstacles.push({x,z,radius:0.82*scale});
+    }
+    ruins.forEach((items,i) => scatterInstancedModel(scene,pack.columns[i],items,true));
+
+    // 7. Real Sculpted Cherry Blossom Trees & Lush Woodland Trees
+    const sakuraLocations = [
+      {x:-8,z:19,s:1.25}, {x:9,z:22,s:1.45}, {x:-18,z:14,s:1.15}, {x:21,z:15,s:1.3},
+      {x:-14,z:-49,s:1.05}, {x:14,z:-49,s:1.02}, {x:-11,z:-67,s:1.2}, {x:11,z:-67,s:1.35},
+      {x:-13,z:-91,s:1.12}, {x:13,z:-91,s:1.2}, {x:-48,z:56,s:1.4}, {x:48,z:56,s:1.4},
+    ];
+    for (let i = 0; i < sakuraLocations.length; i++) {
+      const loc = sakuraLocations[i];
+      if (pack.sakuraTrees.length > 0) {
+        const tree = pack.sakuraTrees[i % pack.sakuraTrees.length].clone();
+        tree.position.set(loc.x, getTerrainOnlyHeight(loc.x, loc.z) - 0.2, loc.z);
+        tree.rotation.y = rand() * Math.PI * 2;
+        tree.scale.setScalar(loc.s);
+        scene.add(tree);
+        leafSprays.collect(tree, identity, true, 4);
+        obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
+      }
+    }
+
+    const forest = pack.trees.map(() => [] as {pos: THREE.Vector3; rotY: number; scale: number}[]);
+    for (let i = 0; i < 345 && forest.length; i++) {
+      const angle = rand() * 2 * Math.PI;
+      const radius = 26 + rand() * 105;
+      const x = Math.cos(angle) * radius, z = Math.sin(angle) * radius;
+      if (inTown(x,z) || Math.abs(z - getRiverCenterZ(x)) < getRiverHalfWidth(x) + 4 ||
+        Math.abs(x - getTrailCenterX(z)) < 6 || Math.hypot(Math.abs(x)-50,z-51) < 14 ||
+        Math.hypot(x,z-91)<14 || Math.hypot(Math.abs(x)-46,z+69) < 9) continue;
+      const scale = 0.88 + rand()*0.94;
+      forest[i % forest.length].push({ pos:new THREE.Vector3(x,getTerrainOnlyHeight(x,z)-0.22,z), rotY:rand()*6.28, scale });
+      obstacles.push({x,z,radius:0.52*scale});
+    }
+    forest.forEach((trees,i) => scatterInstancedModel(scene,pack.trees[i],trees,true));
+  }
 
   // 8. Real Sculpted Mossy Rocks & Rim Boulders
   if (pack.rocks.length > 0) {
@@ -516,6 +606,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       const rz = Math.sin(a) * dist;
       if (Math.abs(rz - getRiverCenterZ(rx)) < getRiverHalfWidth(rx) + 1.4) continue;
       if (onPeak && isSanctuaryPaved(rx, rz)) continue;
+      if (enka && isEnkanomiyaPaved(rx, rz)) continue;
       rockTransforms[i % pack.rocks.length].push({
         pos: new THREE.Vector3(rx, getTerrainOnlyHeight(rx, rz) - 0.35, rz),
         rotY: rand() * Math.PI * 2,
@@ -526,10 +617,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     // Riverbank rocks
     for (let i = 0; i < 24; i++) {
       const rx = -ISLAND_RADIUS + 6 + rand() * (ISLAND_RADIUS * 2 - 12);
-      if (Math.abs(rx) < 4.2) continue;
+      if (Math.abs(rx) < (city ? 10 : enka ? 7 : 4.2)) continue;
       const side = i % 2 === 0 ? 1 : -1;
       const rz = getRiverCenterZ(rx) + side * (getRiverHalfWidth(rx) + 0.6 + rand() * 1.4);
-      if (Math.hypot(rx, rz) > ISLAND_RADIUS - 4) continue;
+      if (inTown(rx,rz) || Math.hypot(rx, rz) > ISLAND_RADIUS - 4) continue;
       rockTransforms[i % pack.rocks.length].push({
         pos: new THREE.Vector3(rx, getTerrainOnlyHeight(rx, rz) - 0.25, rz),
         rotY: rand() * Math.PI * 2,
@@ -547,15 +638,15 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   }
 
   // 9. Real Sculpted Bushes, Soft Grass Clumps & Wildflowers (Instanced for 60 FPS!)
-  if (pack.bushes.length > 0) {
+  if (pack.bushes.length > 0 && !enka) {
     const bushTransforms = pack.bushes.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < (city ? 120 : 42); i++) {
       const a = rand() * Math.PI * 2;
       const r = 8 + rand() * (ISLAND_RADIUS - 12);
       const bx = Math.cos(a) * r;
       const bz = Math.sin(a) * r;
-      if (Math.abs(bz - getRiverCenterZ(bx)) < getRiverHalfWidth(bx) + 1.8) continue;
-      if (Math.abs(bx - getTrailCenterX(bz)) < 3.6 && bz > -20 && bz < 28) continue;
+      if (inTown(bx, bz) || Math.abs(bz - getRiverCenterZ(bx)) < getRiverHalfWidth(bx) + 1.8) continue;
+      if (Math.abs(bx - getTrailCenterX(bz)) < 3.6 && bz > -20 && bz < (city ? 105 : 28)) continue;
       if (Math.hypot(bx, bz + 20) < 9.5) continue;
       if (onPeak && isSanctuaryPaved(bx, bz)) continue;
       bushTransforms[i % pack.bushes.length].push({
@@ -579,15 +670,15 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   leafSprays.addTo(scene);
 
-  if (pack.grassTufts.length > 0) {
+  if (pack.grassTufts.length > 0 && !enka) {
     const grassTransforms = pack.grassTufts.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
-    for (let i = 0; i < 650; i++) {
+    for (let i = 0; i < (city ? 2200 : 650); i++) {
       const a = rand() * Math.PI * 2;
       const r = Math.sqrt(rand()) * (ISLAND_RADIUS - 3.0);
       const gx = Math.cos(a) * r;
       const gz = Math.sin(a) * r;
-      if (Math.abs(gz - getRiverCenterZ(gx)) < getRiverHalfWidth(gx) + 1.2) continue;
-      if (Math.abs(gx - getTrailCenterX(gz)) < 2.2 && gz > -20 && gz < 28) continue;
+      if (inTown(gx, gz) || Math.abs(gz - getRiverCenterZ(gx)) < getRiverHalfWidth(gx) + 1.2) continue;
+      if (Math.abs(gx - getTrailCenterX(gz)) < 2.2 && gz > -20 && gz < (city ? 105 : 28)) continue;
       if (Math.hypot(gx, gz + 20) < 8.5) continue;
       if (onPeak && isSanctuaryPaved(gx, gz)) continue;
       grassTransforms[i % pack.grassTufts.length].push({
@@ -601,15 +692,15 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     }
   }
 
-  if (pack.flowers.length > 0) {
+  if (pack.flowers.length > 0 && !enka) {
     const flowerTransforms: { pos: THREE.Vector3; rotY: number; scale: number }[] = [];
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < (city ? 480 : 160); i++) {
       const a = rand() * Math.PI * 2;
       const r = 4 + rand() * (ISLAND_RADIUS - 7.5);
       const fx = Math.cos(a) * r;
       const fz = Math.sin(a) * r;
-      if (Math.abs(fz - getRiverCenterZ(fx)) < getRiverHalfWidth(fx) + 1.4) continue;
-      if (Math.hypot(fx, fz + 20) < 8.5) continue;
+      if (inTown(fx, fz) || Math.abs(fz - getRiverCenterZ(fx)) < getRiverHalfWidth(fx) + 1.4) continue;
+      if (city ? Math.abs(fx - getTrailCenterX(fz)) < 2.5 && fz > -20 && fz < 105 : Math.hypot(fx, fz + 20) < 8.5) continue;
       if (onPeak && isSanctuaryPaved(fx, fz)) continue;
       flowerTransforms.push({
         pos: new THREE.Vector3(fx, getTerrainOnlyHeight(fx, fz) - 0.04, fz),
@@ -622,12 +713,23 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   // 10. Distant Horizon Mountains + Floating Islands + Clouds
   const mtnMat = createToonMaterial(0x647d96);
-  for (let i = 0; i < (onPeak ? 0 : 16); i++) {
+  for (let i = 0; i < (onPeak || enka ? 0 : 16); i++) {
     const a = (i / 16) * Math.PI * 2 + 0.15;
-    const dist = 128 + rand() * 35;
-    const h = 36 + rand() * 34;
-    const rad = 28 + rand() * 22;
-    const mtn = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mtnMat);
+    const dist = city ? 196 + rand() * 32 : 128 + rand() * 35;
+    const h = city ? 58 + rand() * 52 : 36 + rand() * 34;
+    const rad = city ? 48 + rand() * 24 : 28 + rand() * 22;
+    const ridge = city ? new THREE.ConeGeometry(rad,h,11,5) : new THREE.ConeGeometry(rad,h,7);
+    if (city) {
+      const points = ridge.attributes.position;
+      for (let j=0; j<points.count; j++) {
+        const x = points.getX(j), y = points.getY(j), z = points.getZ(j);
+        const height = y/h+0.5;
+        const crag = 1 + 0.19*Math.sin(0.2*x + i)*Math.cos(0.24*z);
+        points.setXYZ(j,x*crag + 16*height*height, y + 8*Math.sin(x*0.21+z*0.08), z*crag);
+      }
+      ridge.computeVertexNormals();
+    }
+    const mtn = new THREE.Mesh(ridge, mtnMat);
     mtn.position.set(Math.cos(a) * dist, h * 0.35 - 12, Math.sin(a) * dist);
     mtn.rotation.y = rand() * Math.PI;
     scene.add(mtn);
@@ -640,11 +742,11 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     opacity: 0.9,
   });
   const clouds: THREE.Group[] = [];
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < (enka ? 0 : 18); i++) {
     const cGrp = new THREE.Group();
     const angle = (i / 18) * Math.PI * 2;
-    const dist = 78 + rand() * 65;
-    const y = i % 2 === 0 ? -6 + rand() * 6 : 22 + rand() * 18;
+    const dist = city ? 145 + rand() * 55 : 78 + rand() * 65;
+    const y = city ? 25 + rand() * 28 : i % 2 === 0 ? -6 + rand() * 6 : 22 + rand() * 18;
     cGrp.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
     for (let k = 0; k < 5; k++) {
       const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(4.5 + rand() * 4.0, 1), cloudMat);
@@ -657,8 +759,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   }
 
   // 11. Falling Cherry Blossom Petals + Night Fireflies
-  // The peak has its own, denser petal fall.
-  const petalCount = onPeak ? 0 : 80;
+  // The peak has its own, denser petal fall; Enkanomiya has rising spirit motes.
+  const petalCount = onPeak || enka ? 0 : 80;
   const petalTex = getPetalTexture();
   const petals: { sprite: THREE.Sprite; speedY: number; phase: number; drift: number }[] = [];
   for (let i = 0; i < petalCount; i++) {
@@ -683,7 +785,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     });
   }
 
-  const fireflyCount = 60;
+  const fireflyCount = enka ? 0 : 60;
   const glowTex = getGlowTexture();
   const fireflyMats: THREE.SpriteMaterial[] = [];
   const fireflies: { sprite: THREE.Sprite; base: THREE.Vector3; phase: number }[] = [];
@@ -711,8 +813,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     fireflies.push({ sprite: sp, base, phase: rand() * Math.PI * 2 });
   }
 
-  // Day -> Afternoon -> Night Cycle
-  let timeOfDay = 0.08;
+  // Day -> Afternoon -> Night Cycle (Enkanomiya starts in Evernight with Dainichi Mikoshi blazing)
+  let timeOfDay = enka ? 0.68 : 0.08;
   const cycleSpeed = 1 / 90;
 
   const dayKey: SkyKey = {
@@ -771,6 +873,11 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     Object.assign(afternoonKey, wisteriaPalette.afternoon);
     Object.assign(nightKey, wisteriaPalette.night);
     fog.density = 0.0062;
+  } else if (enka) {
+    Object.assign(dayKey, enkanomiyaPalette.day);
+    Object.assign(afternoonKey, enkanomiyaPalette.afternoon);
+    Object.assign(nightKey, enkanomiyaPalette.night);
+    fog.density = 0.009;
   }
 
   function applyAtmosphere(t: number): void {
@@ -807,6 +914,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     riverUniforms.uDeepColor.value.lerpColors(a.waterDeep, b.waterDeep, k);
 
     peak?.setSky(skyUniforms.horizonColor.value, cloudMat.color, sunLight.intensity);
+    abyss?.setSky(skyUniforms.horizonColor.value, cloudMat.color, sunLight.intensity);
 
     const lanternStrength = THREE.MathUtils.lerp(a.lantern, b.lantern, k);
     for (const pl of lanternLights) pl.intensity = lanternStrength;
@@ -818,20 +926,26 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       mat.opacity = Math.max(0, (skyUniforms.starAlpha.value - 0.15) * 1.1);
     }
 
-    const sunAngle = t * Math.PI * 2 + 0.35;
-    const sx = Math.cos(sunAngle) * 180;
-    const sy = Math.sin(sunAngle) * 140;
-    const sz = -90;
-    sunDisc.position.set(sx, sy, sz);
-    sunDisc.visible = sy > -12;
-
-    moonDisc.position.set(-sx, -sy, -sz);
-    moonDisc.visible = -sy > -12;
-
-    if (sy > 5) {
-      sunLight.position.set(sx * 0.32, Math.max(18, sy * 0.4), sz * 0.32);
+    if (enka) {
+      sunDisc.visible = false;
+      moonDisc.visible = false;
+      sunLight.position.set(10, 36, ENKA.towerZ + 6);
     } else {
-      sunLight.position.set(-sx * 0.32, Math.max(20, -sy * 0.4), -sz * 0.32);
+      const sunAngle = t * Math.PI * 2 + 0.35;
+      const sx = Math.cos(sunAngle) * 180;
+      const sy = Math.sin(sunAngle) * 140;
+      const sz = -90;
+      sunDisc.position.set(sx, sy, sz);
+      sunDisc.visible = sy > -12;
+
+      moonDisc.position.set(-sx, -sy, -sz);
+      moonDisc.visible = -sy > -12;
+
+      if (sy > 5) {
+        sunLight.position.set(sx * 0.32, Math.max(18, sy * 0.4), sz * 0.32);
+      } else {
+        sunLight.position.set(-sx * 0.32, Math.max(20, -sy * 0.4), -sz * 0.32);
+      }
     }
   }
 
@@ -844,17 +958,20 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     },
     advanceTimePhase(): void {
       const phase = this.getTimePhaseLabel();
-      if (phase === 'Day') timeOfDay = 0.36;
+      if (enka) timeOfDay = phase === 'Night' ? 0.08 : 0.68;
+      else if (phase === 'Day') timeOfDay = 0.36;
       else if (phase === 'Afternoon') timeOfDay = 0.68;
       else timeOfDay = 0.08;
       applyAtmosphere(timeOfDay);
     },
     update(dt: number, elapsed: number) {
       riverUniforms.uTime.value = elapsed;
-      timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;
+      if (!enka) timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;
       applyAtmosphere(timeOfDay);
 
       peak?.update(elapsed);
+      abyss?.update(elapsed);
+      turnMills?.(elapsed);
 
       for (const p of petals) {
         p.sprite.position.y -= p.speedY * dt;

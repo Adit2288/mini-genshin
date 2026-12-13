@@ -1,9 +1,13 @@
-# Validation of the character/combat upgrade
+# Cronic 3.0 validation
 
-## Passed
+The production build passes strict TypeScript checks. The 26 tests in `npm test` cover character movement, combat timing, boss abilities and navigation. Each map has its own swimming and bridge test. The suite also checks Windhaven’s two-way cathedral route, Wisteria’s summit climb and map-specific enemy positions.
 
-- TypeScript strict compilation and Vite production build (`npm run build`).
-- 11 CPU regression tests (`npm test`), using the supplied VRM's actual skeleton and meshes:
+The Enkanomiya test follows the main path in both directions, checks the tower boundary and verifies finite geometry. An additional test checks that a turn between clicks changes the next strike without redirecting the current one.
+
+Chromium checks used software WebGL. The camera checks covered mouse capture, directional movement, attack heading, target release, lighting changes and the drag fallback. The test harness supplied mouse motion events to check direction.
+
+## Character regression coverage
+
   1. Distinct sword animations; articulated feet and fingers; finite normalized quaternions.
   2. One damage event per attack at the configured contact marker.
   3. Animation clock/contact agreement at 30, 60 and 120 simulation steps per second.
@@ -15,12 +19,9 @@
   9. Elevation checks, boss poise/stagger and velocity-based knockback.
   10. Idle foot grounding and sword direction away from the elbow.
   11. Real enemy manager/knight reaction binding, death transition, actor cleanup and finite collision results.
-- CPU-rendered pose inspection of idle, the three sword strikes, throw, hurt and glide using the supplied mesh with plain inspection materials.
 
-## Limits of these checks
+## Limits
 
-The local Chromium launcher exists but its executable is missing, so an end-to-end live browser playtest was unavailable. No FPS measurement, real-time shader/audio validation or input-latency measurement is claimed. The provided world and GPU effects still need to be played on the target PC. The optional low-quality mode reduces shadow/postprocessing overhead.
+Browser tests used software rendering. Frame rate, audio and input latency still depend on the target PC. Foot grounding uses a root-height adjustment. Hit detection uses timed arcs.
 
-Root-height grounding is not a full foot IK solver. Weapon hit detection remains a tuned forward arc at contact rather than swept triangle-level blade collision. Attack markers, camera behavior and extreme garment poses may need another visual tuning pass during live play.
-
-Vite reports a large bundle advisory (approximately 2.05 MB minified / 452 KB gzip). The production build completes successfully. Animation curves add data, but do not require a heavy animation engine or Blender at runtime.
+Vite reports a large JavaScript bundle warning. The game includes the 3D engine and animation data. The warning does not prevent a production build.
