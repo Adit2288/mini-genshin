@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { buildCharacterClips, LOOPING_MOTIONS, MotionKey } from './characterMotions';
+import { Heavenfall, HERO_ULTIMATE } from './ultimates';
 import { ATTACKS, approach, canCancel, DASH_DURATION, INPUT_BUFFER } from './combat';
 import type { AttackKind } from './combat';
 export type { AttackKind } from './combat';
@@ -19,6 +20,8 @@ export interface ActiveHitEvent {
   arcCos: number;
   damage: number;
   element: 'physical' | 'electro';
+  /** Set on the lightning before the final blow: hits without throwing the target. */
+  pinning?: boolean;
 }
 
 type ClipKey = MotionKey;
@@ -41,6 +44,8 @@ export class PlayerController {
   readonly maxCdDash = 1.0;
   cdShuriken = 0;
   readonly maxCdShuriken = 0.65;
+  /** 0 to 100. Landing attacks fills it. */
+  ultimateCharge = 0;
 
   facingYaw = Math.PI;
   iFrameTimer = 0;
@@ -104,6 +109,8 @@ export class PlayerController {
   private actionDuration = 0;
   private hitTriggered = false;
   private queuedCombo = false;
+  private ultimateTick = 0;
+  private ultimateCenter = new THREE.Vector3();
   private comboStep = 0;
   private comboResetTimer = 0;
   private dashTimer = 0;
@@ -374,6 +381,39 @@ export class PlayerController {
     return true;
   }
 
+  get isCastingUltimate(): boolean { return this.actionKind === 'ultimate'; }
+
+  gainUltimate(amount: number): void {
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + amount);
+  }
+
+  /** Strikes the target, or the ground ahead when there is none in reach. */
+  triggerUltimate(vfx: VfxSystem, targetPos?: THREE.Vector3 | null): boolean {
+    if (this.ultimateCharge < 100 || this.isDefeated) return false;
+    if (!this.canStartAction()) {
+      const target = targetPos?.clone();
+      this.buffer(() => this.triggerUltimate(vfx, target));
+      return false;
+    }
+    const spec = ATTACKS.ultimate;
+    const inReach = targetPos && Math.hypot(targetPos.x - this.position.x, targetPos.z - this.position.z) < 12;
+    if (inReach) this.faceToward(targetPos);
+    this.ultimateCenter.copy(inReach ? targetPos : this.position);
+    if (!inReach) {
+      this.ultimateCenter.x += Math.sin(this.facingYaw) * 4;
+      this.ultimateCenter.z += Math.cos(this.facingYaw) * 4;
+    }
+    this.ultimateCenter.y = getGroundHeight(this.ultimateCenter.x, this.ultimateCenter.z);
+    this.ultimateCharge = 0;
+    this.ultimateTick = 0;
+    this.startAction('ultimate');
+    this.iFrameTimer = spec.duration + 0.3;
+    const center = this.ultimateCenter.clone();
+    vfx.addEffect((scene) => new Heavenfall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, this.katanaTemplate, vfx));
+    sound.playUltimateCharge(1);
+    return true;
+  }
+
   triggerDash(moveDir: THREE.Vector3, vfx: VfxSystem): boolean {
     if (this.waterState === 'swim' || this.cdDash > 0 || this.stamina < 22 || this.isDefeated || this.hurtTimer > 0) return false;
     if (!canCancel(this.actionKind, this.actionTimer)) {
@@ -612,10 +652,27 @@ export class PlayerController {
       const fwd = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
 
       const spec = ATTACKS[this.actionKind];
+      if (this.actionKind === 'ultimate') {
+        const tick = HERO_ULTIMATE.ticks[this.ultimateTick];
+        if (tick !== undefined && progress >= tick) {
+          this.ultimateTick++;
+          sound.playElectroCharged();
+          emittedHit = {
+            kind: 'ultimate', origin: this.ultimateCenter.clone(), forward: fwd, range: spec.range, arcCos: -1,
+            damage: HERO_ULTIMATE.tickDamage, element: 'electro', pinning: true,
+          };
+        }
+        // Swing down so that the hero's own blade lands together with the falling one.
+        const swing = ATTACKS.combo3;
+        if (this.currentClipKey === 'cast' && this.actionTimer >= spec.duration * spec.contact - swing.duration * swing.contact) {
+          this.playClip('combo3', 0.12, (this.actions.combo3?.getClip().duration ?? swing.duration) / swing.duration, true);
+        }
+      }
       if (!this.hitTriggered && progress >= spec.contact) {
         this.hitTriggered = true;
         if (this.actionKind === 'shuriken') sound.playShuriken();
         else if (this.actionKind === 'burstQ') sound.playBurst();
+        else if (this.actionKind === 'ultimate') sound.playUltimateImpact(1);
         else sound.playSlash(this.actionKind === 'combo3' ? 0.85 : 1.1);
         if (this.actionKind === 'combo1') {
           vfx.spawnSlashArc(this.position, this.facingYaw, 0.14, 0x38bdf8, 1.8, 0.22, false);
@@ -684,6 +741,11 @@ export class PlayerController {
             damage: 428,
             element: 'electro',
           };
+        } else if (this.actionKind === 'ultimate') {
+          emittedHit = {
+            kind: 'ultimate', origin: this.ultimateCenter.clone(), forward: fwd, range: spec.range, arcCos: -1,
+            damage: spec.damage, element: 'electro',
+          };
         } else if (this.actionKind === 'burstQ') {
           vfx.spawnShockwaveRing(this.position, 0x38bdf8, 8.0, 0.54);
           vfx.spawnShockwaveRing(this.position, 0xc084fc, 6.0, 0.44);
@@ -722,7 +784,13 @@ export class PlayerController {
         } else this.playClip('idle', 0.18);
       }
       this.mixer.update(dt);
-      if (!swimming) this.groundFeet();
+      // Float while the storm gathers, and come down with the blade.
+      const spec = ATTACKS.ultimate;
+      const floating = this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16;
+      const body = this.vrm.scene;
+      body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, floating ? 4 : 22, dt);
+      if (body.position.y < 0.002) body.position.y = 0;
+      if (!swimming && body.position.y === 0) this.groundFeet();
       const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
       if (chest && this.actionKind === 'none' && this.grounded && this.hurtTimer <= 0) {
         chest.rotateZ(this.turnLean);

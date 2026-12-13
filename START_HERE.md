@@ -29,6 +29,7 @@ This disables real-time shadows and the bloom pass and limits pixel density. It 
 - F: throw shuriken from the left hand.
 - E: electro sword skill and projectile fan.
 - Q: elemental burst.
+- R: ultimate, once the ring around the button is full. Landing hits fills it.
 - Shift: dodge. Attacks have a brief commitment phase; a dodge requested near its end is buffered.
 - Space: jump; press again in the air to toggle the glider.
 - Tab / middle mouse button: cycle target lock.
@@ -63,6 +64,24 @@ To start with a particular villain, add it to the address: http://localhost:5173
 To look at them up close while `npm run dev` is running, open http://localhost:5173/villains.html
 
 Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
+
+## Ultimates
+
+Every character has one.
+
+| Character | Ultimate | How it works |
+| :--- | :--- | :--- |
+| Hero | Heavenfall Tempest | Lightning pins everything near the target, then a giant katana falls from the sky. You cannot be hurt while casting. |
+| Remnant Overlord | Abyssal Harvest | Three waves roll outward. Jump over each, or dash through it. |
+| Vharok | Fall of the Dragonheart | Small meteors chase you, then a huge one lands. Get out of the great circle. |
+| Skaldrith | Absolute Zero | Everything freezes except the golden shelters. Reach one. |
+| Nyxaroth | The Eye Devours | An eye pulls you in, then collapses. Run away from it. |
+| Gate Warden | Earthsplitter | A line of stone spikes. Step sideways. |
+| Hydro Slime | Tidal Bloom | Swells, then bursts into eight water orbs. Back away. |
+
+Villains cast theirs shortly after awakening at half health, then about every 16 seconds. They take reduced damage while casting (except from your ultimate) and are exhausted afterwards, which is the time to strike. Wardens and slimes cast once, at half health.
+
+Names, warning times and damage are at the top of `src/ultimates.ts`. The hero's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
 
 ## Included changes
 

@@ -8,6 +8,7 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
+import { HERO_ULTIMATE, ULTIMATES } from '../src/ultimates';
 import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
 import { buildWisteriaPeak, WISTERIA_TREES } from '../src/wisteria';
 import { prepareKatana } from '../src/assets';
@@ -321,6 +322,127 @@ test('signature attacks: eruptions can be walked out of, volleys fan out, blinks
     assert.ok(last.manager.hazards.length > 0);
     last.manager.damageEnemy(last.e, 1e6, 'normal', vfx);
     assert.equal(last.manager.hazards.length, 0);
+  } finally {
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
+});
+
+test('hero ultimate needs a full charge, strikes in order and cannot be interrupted', () => {
+  reset();
+  player.ultimateCharge = 99;
+  assert.equal(player.triggerUltimate(vfx, null), false);
+  player.gainUltimate(5);
+  assert.equal(player.ultimateCharge, 100);
+  const target = player.position.clone().add(new THREE.Vector3(5, 0, 0));
+  assert.equal(player.triggerUltimate(vfx, target), true);
+  assert.equal(player.ultimateCharge, 0);
+  const before = step(ATTACKS.ultimate.duration * ATTACKS.ultimate.contact - 0.02);
+  assert.equal(before.length, HERO_ULTIMATE.ticks.length);
+  assert.ok(before.every((h: any) => h.pinning && h.damage === HERO_ULTIMATE.tickDamage));
+  assert.equal(player.takeDamage(500, vfx), false);
+  const last = step(0.04);
+  assert.equal(last.length, 1);
+  assert.equal(last[0].damage, ATTACKS.ultimate.damage);
+  assert.ok(Math.hypot(last[0].origin.x - target.x, last[0].origin.z - target.z) < 1e-6);
+  step(1.5);
+  assert.equal(player.actionKind, 'none');
+  assert.equal(player.vrm.scene.position.y, 0);
+  reset();
+});
+
+test('every enemy ultimate hits a player who ignores it and can be escaped on foot', () => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  const dt = 1/60;
+  try {
+    const camera = new THREE.PerspectiveCamera();
+    /** Plays one ultimate; `steer` returns the direction to run and may jump. */
+    const play = (id: string, steer?: (ult: any, e: any) => THREE.Vector3 | null) => {
+      reset();
+      const fightScene = new THREE.Scene();
+      const manager: any = new EnemyManager(fightScene, element() as any, assets, undefined, undefined, id in VILLAINS ? id as any : undefined);
+      const type = id === 'warden' ? 'hammer' : id === 'slime' ? 'slime' : 'boss';
+      const e = manager.enemies.find((x: any) => x.type === type);
+      manager.enemies = [e];
+      const objects = fightScene.children.length;
+      const gap = id === 'slime' ? 2 : 5;
+      player.position.set(12, getGroundHeight(12, 18), 18);
+      e.position.set(12, getGroundHeight(12, 18 + gap), 18 + gap);
+      e.hp = e.maxHp * 0.5; e.phase2Triggered = true; e.ultimateTimer = 0;
+      const announced: string[] = [];
+      manager.onUltimate = (u: string) => announced.push(u);
+      manager.update(dt, player, camera, vfx);
+      assert.equal(e.state, 'ultimate', id);
+      assert.deepEqual(announced, type === 'boss' ? [id] : []);
+      const ult = e.ultimate;
+      let seconds = 0;
+      while (e.ultimate) {
+        player.update(dt, steer?.(ult, e) ?? zero, [], vfx);
+        manager.update(dt, player, camera, vfx);
+        seconds += dt;
+        assert.ok(seconds < 8, `${id} never ends`);
+      }
+      assert.equal(e.state, 'recover');
+      assert.equal(fightScene.children.length, objects, `${id} leaves nothing behind`);
+      assert.ok(seconds + 2 * dt >= ULTIMATES[id as keyof typeof ULTIMATES].release);
+      return player.maxHp - player.hp;
+    };
+    const away = (from: THREE.Vector3) => player.position.clone().sub(from).setY(0).normalize();
+    const jumpWaves = (ult: any) => {
+      const d = Math.hypot(player.position.x - ult.center.x, player.position.z - ult.center.z);
+      const waves = ult.field.u.uWaves.value.toArray();
+      if (waves.some((r: number) => r > 0 && d - r > 0 && d - r < 2.6) && player.grounded) player.jump();
+      return null;
+    };
+    const nearest = (ult: any) => {
+      const s = ult.shelters.slice().sort((a: any, b: any) => a.distanceTo(player.position) - b.distanceTo(player.position))[0];
+      const d = s.clone().sub(player.position).setY(0);
+      return d.length() > 0.4 ? d.normalize() : null;
+    };
+    for (let round = 0; round < 6; round++) {
+      for (const id of ['overlord', 'ember', 'rime', 'void', 'warden', 'slime']) {
+        assert.ok(play(id) >= ULTIMATES[id as keyof typeof ULTIMATES].damage * 0.99, `${id} misses a standing player`);
+      }
+      assert.equal(play('overlord', jumpWaves), 0);
+      assert.equal(play('ember', () => new THREE.Vector3(1, 0, 0)), 0);
+      assert.equal(play('rime', nearest), 0);
+      assert.equal(play('void', (ult) => away(ult.center)), 0);
+      assert.equal(play('warden', () => new THREE.Vector3(1, 0, 0)), 0);
+      assert.equal(play('slime', (_u, e) => away(e.position)), 0);
+    }
+  } finally {
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
+});
+
+test('a casting villain is guarded and cannot be staggered, and falling ends the ultimate', () => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  try {
+    reset();
+    const fightScene = new THREE.Scene();
+    const manager: any = new EnemyManager(fightScene, element() as any, assets, undefined, undefined, 'void');
+    const e = manager.enemies.find((x: any) => x.type === 'boss');
+    manager.enemies = [e];
+    const objects = fightScene.children.length;
+    e.position.copy(player.position).z += 3;
+    e.phase2Triggered = true; e.ultimateTimer = 0;
+    manager.update(1/60, player, new THREE.PerspectiveCamera(), vfx);
+    const hit: any = {kind:'combo3', origin: player.position.clone(), forward: new THREE.Vector3(0,0,1), range: 4, arcCos: -1, damage: 400, element:'physical'};
+    let hp = e.hp;
+    for (let i = 0; i < 5; i++) manager.applyPlayerHit(hit, vfx);
+    assert.equal(e.state, 'ultimate');
+    assert.ok(hp - e.hp < 5 * 400 * 0.4);
+    hp = e.hp;
+    manager.applyPlayerHit({...hit, kind:'ultimate'}, vfx);
+    assert.ok(hp - e.hp > 360);
+    manager.damageEnemy(e, 1e6, 'normal', vfx);
+    assert.equal(e.ultimate, undefined);
+    assert.equal(fightScene.children.length, objects);
   } finally {
     delete (globalThis as any).document;
     delete (globalThis as any).window;

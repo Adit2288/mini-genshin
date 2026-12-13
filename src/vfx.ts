@@ -58,6 +58,12 @@ interface EnemyOrb {
 
 export type PopupKind = 'normal' | 'electro' | 'reaction' | 'player-hit';
 
+/** A self-contained animation; `update` returns true when it has finished. */
+export interface TimedEffect {
+  update(dt: number): boolean;
+  dispose(): void;
+}
+
 interface DamagePopup {
   el: HTMLDivElement;
   worldPos: THREE.Vector3;
@@ -121,6 +127,7 @@ export class VfxSystem {
   private shurikens: ShurikenProjectile[] = [];
   private enemyOrbs: EnemyOrb[] = [];
   private popups: DamagePopup[] = [];
+  private effects: TimedEffect[] = [];
   private projVec = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, uiLayer: HTMLElement) {
@@ -352,7 +359,16 @@ export class VfxSystem {
     });
   }
 
+  addEffect(create: (scene: THREE.Scene) => TimedEffect): void {
+    this.effects.push(create(this.scene));
+  }
+
   update(dt: number, camera: THREE.Camera): void {
+    this.effects = this.effects.filter((effect) => {
+      if (!effect.update(dt)) return true;
+      effect.dispose();
+      return false;
+    });
     // Enemy Orbs
     for (let i = this.enemyOrbs.length - 1; i >= 0; i--) {
       const orb = this.enemyOrbs[i];

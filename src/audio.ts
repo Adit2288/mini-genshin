@@ -38,6 +38,7 @@ class SoundEngine {
     }
     const source = ctx.createBufferSource();
     source.buffer = this.noiseBuffer;
+    source.loop = true;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     const now = ctx.currentTime;
@@ -138,6 +139,37 @@ class SoundEngine {
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.41);
+  }
+
+  private sweep(type: OscillatorType, from: number, to: number, duration: number, volume: number, attack = 0.01): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, now);
+    osc.frequency.exponentialRampToValueAtTime(to, now + duration);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  /** Rising rumble while an ultimate gathers. `strength` is 0 to 1. */
+  playUltimateCharge(strength = 1): void {
+    const length = 0.7 + strength * 1.1;
+    this.sweep('sawtooth', 48, 190, length, 0.07 * strength + 0.02, length * 0.8);
+    this.sweep('sine', 180, 760, length, 0.05, length * 0.7);
+    this.noise(length, 160, 1400, 0.1 * strength + 0.03);
+  }
+
+  /** Deep boom when an ultimate lands. */
+  playUltimateImpact(strength = 1): void {
+    this.sweep('sine', 130, 30, 0.35 + strength * 0.7, 0.12 + 0.26 * strength);
+    this.noise(0.25 + strength * 0.55, 1700, 110, 0.14 + 0.28 * strength);
   }
 
   playDash(): void {

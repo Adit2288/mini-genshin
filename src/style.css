@@ -532,6 +532,13 @@ body {
   font-weight: 700;
 }
 
+/* Below this width the boss name would run under the top-right buttons. */
+@media (max-width: 1600px) {
+  .boss-bar {
+    top: 64px;
+  }
+}
+
 @media (max-width: 1180px) {
   .boss-bar {
     top: 64px;
@@ -628,4 +635,77 @@ body {
   font-size: 14px;
   line-height: 1.4;
   opacity: 0.85;
+}
+
+/* Ultimates */
+.skill-btn.ultimate {
+  --charge: 0%;
+  border-color: transparent;
+  background:
+    radial-gradient(circle at 35% 30%, #4c3a8f, #12122b) padding-box,
+    conic-gradient(#c4b5fd var(--charge), rgba(148, 163, 184, 0.35) 0) border-box;
+  border-width: 4px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+}
+
+.skill-btn.ultimate .skill-icon {
+  opacity: 0.45;
+}
+
+.skill-btn.ultimate.ready {
+  box-shadow: 0 0 0 2px #fff, 0 0 26px 6px rgba(167, 139, 250, 0.85);
+}
+
+.skill-btn.ultimate.ready .skill-icon {
+  opacity: 1;
+}
+
+.ultimate-card {
+  --ult: #7dd3fc;
+  position: absolute;
+  top: 21%;
+  left: 50%;
+  width: min(760px, 92vw);
+  padding: 14px 0;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.3s ease;
+  background: linear-gradient(90deg, transparent, rgba(8, 8, 20, 0.78) 25%, rgba(8, 8, 20, 0.78) 75%, transparent);
+}
+
+.ultimate-card.show {
+  opacity: 1;
+}
+
+.ultimate-card.show .ultimate-name {
+  animation: ultimate-in 0.45s cubic-bezier(0.15, 0.9, 0.25, 1) both;
+}
+
+.ultimate-name {
+  font-size: clamp(20px, 4vw, 40px);
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #fff;
+  text-shadow: 0 0 18px var(--ult), 0 0 4px var(--ult);
+}
+
+.ultimate-hint {
+  margin-top: 4px;
+  font-size: clamp(14px, 1.8vw, 18px);
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.ultimate-hint:empty {
+  display: none;
+}
+
+@keyframes ultimate-in {
+  from { opacity: 0; transform: scale(1.5); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ultimate-card.show .ultimate-name { animation: none; }
 }

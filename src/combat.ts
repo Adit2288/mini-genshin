@@ -6,7 +6,13 @@ export const ATTACKS = {
   shuriken: { clip: 'throw', duration: 0.6, contact: 0.42, cancel: 0.72, range: 0, arc: 0, damage: 175, advance: 0 },
   skillE: { clip: 'skillE', duration: 0.85, contact: 0.47, cancel: 0.76, range: 2.5, arc: -0.3, damage: 428, advance: 1.1 },
   burstQ: { clip: 'cast', duration: 0.9, contact: 0.58, cancel: 0.87, range: 6, arc: -1, damage: 780, advance: 0 },
+  ultimate: { clip: 'cast', duration: 2.8, contact: 0.8, cancel: 0.95, range: 8, arc: -1, damage: 1100, advance: 0 },
 } as const;
+
+/** Ultimate charge (0-100) gained per landed attack. */
+export const ULTIMATE_GAIN: Record<AttackKind, number> = {
+  combo1: 5, combo2: 5, combo3: 8, shuriken: 3, skillE: 9, burstQ: 12, ultimate: 0,
+};
 export type AttackKind = keyof typeof ATTACKS;
 export const DASH_DURATION = 0.36;
 export const INPUT_BUFFER = 0.2;

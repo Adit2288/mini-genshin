@@ -11,6 +11,8 @@ import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
 import { sound } from './audio';
 import { VILLAIN_ORDER } from './villains';
+import { ULTIMATE_GAIN } from './combat';
+import { HERO_ULTIMATE, ULTIMATES, warmUltimates } from './ultimates';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
@@ -39,6 +41,10 @@ const cdEEl = document.getElementById('cd-e')!;
 const cdQEl = document.getElementById('cd-q')!;
 const cdFEl = document.getElementById('cd-f')!;
 const cdDashEl = document.getElementById('cd-dash')!;
+const btnUltimateEl = document.getElementById('btn-skill-r')!;
+const ultimateCardEl = document.getElementById('ultimate-card')!;
+const ultimateNameEl = document.getElementById('ultimate-name')!;
+const ultimateHintEl = document.getElementById('ultimate-hint')!;
 const fpsBadgeEl = document.getElementById('fps-badge')!;
 const scoreBadgeEl = document.getElementById('score-badge')!;
 const btnTimeEl = document.getElementById('btn-time')!;
@@ -62,7 +68,8 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = !lowQuality;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
+const EXPOSURE = 1.06;
+renderer.toneMappingExposure = EXPOSURE;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 420);
@@ -124,6 +131,9 @@ async function initGame(): Promise<void> {
   let lockedEnemyId: number | null = null;
   let shakeIntensity = 0;
   let hitStopTimer = 0;
+  let ultimateCardTimer = 0;
+  /** 0 to 1: how far the sky has dimmed and the camera pulled back for an ultimate. */
+  let ultimateMood = 0;
 
   const enemyMgr = new EnemyManager(
     scene,
@@ -141,6 +151,27 @@ async function initGame(): Promise<void> {
     firstVillain
   );
 
+  const showUltimateCard = (name: string, hint: string, color: number): void => {
+    ultimateNameEl.textContent = name;
+    ultimateHintEl.textContent = hint;
+    ultimateCardEl.style.setProperty('--ult', `#${color.toString(16).padStart(6, '0')}`);
+    ultimateCardEl.classList.remove('show');
+    void ultimateCardEl.offsetWidth; // restart the animation
+    ultimateCardEl.classList.add('show');
+    // The hero's has no advice to read, and should clear the view before the sword lands.
+    ultimateCardTimer = hint ? 2.6 : 1.3;
+  };
+  enemyMgr.onUltimate = (id) => showUltimateCard(ULTIMATES[id].name, ULTIMATES[id].hint, ULTIMATES[id].color);
+  enemyMgr.onShake = (strength) => { shakeIntensity = Math.max(shakeIntensity, strength); };
+
+  const castUltimate = (): void => {
+    const target = getLockedPos() ?? enemyMgr.findNextLockTarget(player.position, null)?.position;
+    if (player.triggerUltimate(vfx, target)) showUltimateCard(HERO_ULTIMATE.name, '', HERO_ULTIMATE.color);
+  };
+
+  const endWarmUp = warmUltimates(scene, player.position);
+  let warmUpFrames = 3;
+
   const registerComboHit = (): void => {
     comboHits++;
     comboTimer = 2.6;
@@ -148,7 +179,10 @@ async function initGame(): Promise<void> {
 
   const onShurikenHit = (pos: THREE.Vector3, dmg: number) => {
     const hit = enemyMgr.checkProjectileHit(pos, dmg, vfx);
-    if (hit) registerComboHit();
+    if (hit) {
+      registerComboHit();
+      player.gainUltimate(ULTIMATE_GAIN.shuriken);
+    }
     return hit;
   };
 
@@ -214,6 +248,8 @@ async function initGame(): Promise<void> {
       player.triggerSkillE(onShurikenHit, getLockedPos());
     } else if (code === 'KeyQ') {
       if (player.triggerBurstQ()) shakeIntensity = 0.28;
+    } else if (code === 'KeyR') {
+      castUltimate();
     } else if (code === 'KeyF') {
       player.triggerShurikenThrow(onShurikenHit, getLockedPos());
     } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
@@ -294,6 +330,7 @@ async function initGame(): Promise<void> {
   document.getElementById('btn-skill-q')!.addEventListener('click', () => {
     if (player.triggerBurstQ()) shakeIntensity = 0.28;
   });
+  btnUltimateEl.addEventListener('click', castUltimate);
   document.getElementById('btn-skill-dash')!.addEventListener('click', () => {
     player.triggerDash(computeCameraRelativeMove(), vfx);
   });
@@ -402,6 +439,8 @@ async function initGame(): Promise<void> {
 
     updateCooldownBadge(cdEEl, player.cdSkillE);
     updateCooldownBadge(cdQEl, player.cdBurstQ);
+    btnUltimateEl.style.setProperty('--charge', `${player.ultimateCharge}%`);
+    btnUltimateEl.classList.toggle('ready', player.ultimateCharge >= 100);
     updateCooldownBadge(cdFEl, player.cdShuriken);
     updateCooldownBadge(cdDashEl, player.cdDash);
     scoreBadgeEl.textContent = `Defeated: ${enemyMgr.defeatedCount}`;
@@ -486,6 +525,11 @@ async function initGame(): Promise<void> {
       if (waveBannerTimer <= 0) waveBannerEl.classList.add('hidden');
     }
 
+    if (ultimateCardTimer > 0) {
+      ultimateCardTimer -= dt;
+      if (ultimateCardTimer <= 0) ultimateCardEl.classList.remove('show');
+    }
+
     if (comboTimer > 0) {
       comboTimer -= dt;
       if (comboTimer <= 0) comboHits = 0;
@@ -499,9 +543,11 @@ async function initGame(): Promise<void> {
       const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
       if (landed > 0) {
         registerComboHit();
-        hitStopTimer = hitEvent.kind === 'burstQ' ? 0.055 : 0.032;
+        player.gainUltimate(ULTIMATE_GAIN[hitEvent.kind]);
+        hitStopTimer = hitEvent.kind === 'ultimate' ? (hitEvent.pinning ? 0 : 0.1) : hitEvent.kind === 'burstQ' ? 0.055 : 0.032;
         shakeIntensity = Math.max(shakeIntensity, hitEvent.kind === 'burstQ' ? 0.24 : 0.11);
       }
+      if (hitEvent.kind === 'ultimate') shakeIntensity = Math.max(shakeIntensity, hitEvent.pinning ? 0.2 : 1);
     }
 
     const lockedTarget = enemyMgr.getEnemyById(lockedEnemyId);
@@ -515,8 +561,14 @@ async function initGame(): Promise<void> {
       camYaw += diff * Math.min(1, dt * 3.5);
     }
 
-    const horizDist = Math.cos(camPitch) * camDist;
-    const vertDist = Math.sin(camPitch) * camDist;
+    // Dim the world and step back, so that ultimates and their warnings read clearly.
+    const casting = player.isCastingUltimate || enemyMgr.villainCasting;
+    ultimateMood = THREE.MathUtils.damp(ultimateMood, casting ? 1 : 0, casting ? 4 : 2.5, dt);
+    renderer.toneMappingExposure = EXPOSURE * (1 - 0.42 * ultimateMood);
+    const pitch = Math.max(camPitch, THREE.MathUtils.lerp(camPitch, 0.4, ultimateMood));
+    const distance = camDist + 3.8 * ultimateMood;
+    const horizDist = Math.cos(pitch) * distance;
+    const vertDist = Math.sin(pitch) * distance;
     targetLookAt.set(player.position.x, player.position.y + 1.42, player.position.z);
     desiredCamPos.set(
       targetLookAt.x + Math.sin(camYaw) * horizDist,
@@ -541,6 +593,7 @@ async function initGame(): Promise<void> {
     updateHud();
 
     if (lowQuality) renderer.render(scene, camera); else composer.render();
+    if (warmUpFrames > 0 && --warmUpFrames === 0) endWarmUp();
   }
 
   requestAnimationFrame(animate);
