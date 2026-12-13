@@ -34,6 +34,19 @@ This disables real-time shadows and the bloom pass and limits pixel density. It 
 - Tab / middle mouse button: cycle target lock.
 - H: help; M: sound; T: time of day.
 
+## Maps
+
+Choose a map on the start screen. The **Maps** button in the game goes back there and starts a new run.
+
+| Map | `?map=` | Setting |
+| :--- | :--- | :--- |
+| Sakura Isle | `island` | Cherry trees, stone bridge, ruined courtyard |
+| Wisteria Peak | `wisteria` | Mountain sanctuary: flower tunnel, red bridge, stairs, summit courtyard and pagoda |
+
+Links can skip the start screen and combine options: http://localhost:5173/?map=wisteria&villain=ember
+
+Ground shape for both maps is in `src/terrain.ts`. The scenery of Wisteria Peak is in `src/wisteria.ts`. Both maps share the same river and bridge position, because enemy movement and swimming depend on it. Menu pictures are in `public/maps/`.
+
 ## Villains
 
 Each wave brings a different boss, in this order, then repeats:
