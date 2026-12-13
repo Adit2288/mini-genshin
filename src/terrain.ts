@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 
-export type MapId = 'island' | 'wisteria';
+export type MapId = 'island' | 'wisteria' | 'windhaven';
 
 export const MAPS: Record<MapId, { name: string; blurb: string }> = {
+  windhaven: { name: 'Windhaven', blurb: 'Cross the lake to a walled market city and a hilltop cathedral.' },
   island: { name: 'Sakura Isle', blurb: 'Cherry trees, an old stone bridge and a ruined courtyard.' },
   wisteria: { name: 'Wisteria Peak', blurb: 'A mountain sanctuary of hanging flowers above a sea of clouds.' },
 };
@@ -12,23 +13,31 @@ let activeMap: MapId = 'island';
 /** Choose the map. Call it before building the world: terrain, player and enemies all read from it. */
 export function setActiveMap(id: MapId): void {
   activeMap = id;
+  ISLAND_RADIUS = id === 'windhaven' ? 138 : 56;
 }
 
 export function getActiveMap(): MapId {
   return activeMap;
 }
 
-export const ISLAND_RADIUS = 56;
+export let ISLAND_RADIUS = 56;
+const smooth = THREE.MathUtils.smoothstep;
 export const WATER_LEVEL = -0.45;
 
 /**
  * S-curve river centerline Z coordinate as a function of X.
  */
 export function getRiverCenterZ(x: number): number {
+  if (activeMap === 'windhaven') {
+    return -2 + Math.sin(x * 0.054) * 6 * smooth(Math.abs(x), 10, 80);
+  }
   return Math.sin(x * 0.085) * 4.5 - 1.5;
 }
 
 export function getRiverHalfWidth(x: number): number {
+  if (activeMap === 'windhaven') {
+    return 10 + 21 * smooth(Math.abs(x), 30, 72) * (1 - smooth(Math.abs(x), 85, 132));
+  }
   return 3.4 + Math.cos(x * 0.14) * 0.45;
 }
 
@@ -36,6 +45,9 @@ export function getRiverHalfWidth(x: number): number {
  * Winding dirt trail centerline X coordinate as a function of Z.
  */
 export function getTrailCenterX(z: number): number {
+  if (activeMap === 'windhaven') {
+    return Math.sin(z * 0.072) * 8 * smooth(z, 24, 60);
+  }
   // The sanctuary is laid out along one straight axis.
   if (activeMap === 'wisteria') return 0;
   return Math.sin(z * 0.09) * 3.8;
@@ -45,6 +57,10 @@ export function getTrailCenterX(z: number): number {
  * Checks if (x, z) is on the arched stone bridge crossing the river at X in [-2.4, 2.4].
  */
 export function getBridgeDeckHeight(x: number, z: number): number | null {
+  if (activeMap === 'windhaven') {
+    if (Math.abs(x) > 3.8 || Math.abs(z + 2) > 12) return null;
+    return 0.85 + (1 - ((z + 2) / 12) ** 2) * 1.2;
+  }
   if (Math.abs(x) > 2.35) return null;
   const riverZ = getRiverCenterZ(0);
   const spanHalf = getRiverHalfWidth(0) + 1.8;
@@ -74,6 +90,7 @@ function getSanctuaryHeight(x: number, z: number, rolling: number): number {
  * Natural rolling Mondstadt-style terrain height (Spawn Hill -> River Valley -> Ruins Plateau).
  */
 export function getTerrainOnlyHeight(x: number, z: number): number {
+  if (activeMap === 'windhaven') return windhavenHeight(x, z);
   const dist = Math.hypot(x, z);
   const edgeDip = Math.max(0, (dist - (ISLAND_RADIUS - 5.5)) * 0.24);
 
@@ -115,4 +132,37 @@ export function getGroundHeight(x: number, z: number): number {
 export function riverDepth(x: number, z: number): number {
   if (getBridgeDeckHeight(x, z) !== null || Math.abs(z - getRiverCenterZ(x)) > getRiverHalfWidth(x)) return 0;
   return Math.max(0, WATER_LEVEL - getTerrainOnlyHeight(x, z));
+}
+
+function windhavenHeight(x: number, z: number): number {
+  const shore = Math.abs(z - getRiverCenterZ(x)) - getRiverHalfWidth(x);
+  if (shore < 0) return WATER_LEVEL - 2.3 * smooth(-shore, 0, 5);
+  const hills = 3 + 2.3 * Math.sin(x * 0.066) * Math.cos(z * 0.054) +
+    1.4 * Math.sin(z * 0.12 + x * 0.08) + 8 * smooth(Math.hypot(x,z), 93, 140);
+  const terraces = 1.45 + 5 * smooth(-z, 56, 68) + 4 * smooth(-z, 84, 95);
+  const overlook = 1.45 + 4.6 * smooth(z, 11, 28);
+  const flat = z < -2 ? terraces : overlook;
+  const wild = Math.max(smooth(Math.abs(x), 39, 64), smooth(z, 32, 62));
+  const land = THREE.MathUtils.lerp(flat, Math.max(0.25,hills), wild);
+  const bank = THREE.MathUtils.lerp(WATER_LEVEL, 0.85, smooth(shore, 0, 2));
+  return THREE.MathUtils.lerp(bank, land, smooth(shore, 2, 6));
+}
+
+export function inTown(x: number, z: number): boolean {
+  return activeMap === 'windhaven' && Math.abs(x) < 42 && z < -17 && z > -112;
+}
+
+export function districtName(x: number, z: number): string {
+  if (activeMap !== 'windhaven') return MAPS[activeMap].name;
+  if (getBridgeDeckHeight(x,z) !== null) return 'Dawn Bridge';
+  if (Math.abs(z-getRiverCenterZ(x)) <= getRiverHalfWidth(x)) return 'Mirror Lake';
+  if (inTown(x,z)) {
+    if (z < -84) return 'Star Cathedral';
+    if (z < -60) return 'High Court';
+    if (z < -36) return 'Market Square';
+    return 'Sun Gate';
+  }
+  if (Math.abs(x) < 24 && z >= 8 && z <= 33) return 'Windhaven';
+  if (Math.hypot(x,z-91) < 16) return 'Sunring Ruins';
+  return z > 0 ? 'Southfields' : 'Highlands';
 }

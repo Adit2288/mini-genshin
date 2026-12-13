@@ -6,7 +6,7 @@ import { ATTACKS, approach, canCancel, DASH_DURATION, INPUT_BUFFER } from './com
 import type { AttackKind } from './combat';
 export type { AttackKind } from './combat';
 import { createToonMaterial } from './toon';
-import { getGroundHeight, getBridgeDeckHeight, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
+import { getGroundHeight, getBridgeDeckHeight, inTown, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
 import { ShurikenHitCallback, VfxSystem } from './vfx';
 import { sound } from './audio';
 
@@ -27,16 +27,17 @@ export class PlayerController {
   readonly group = new THREE.Group();
   readonly position = this.group.position;
 
-  hp = 2350;
-  maxHp = 2350;
+  hp = 3600;
+  maxHp = 3600;
   stamina = 100;
   maxStamina = 100;
   gliding = false;
 
+  cdStorm = 0;
   cdSkillE = 0;
-  readonly maxCdSkillE = 4.0;
+  readonly maxCdSkillE = 2.8;
   cdBurstQ = 0;
-  readonly maxCdBurstQ = 9.0;
+  readonly maxCdBurstQ = 6.5;
   cdDash = 0;
   readonly maxCdDash = 1.0;
   cdShuriken = 0;
@@ -238,25 +239,29 @@ export class PlayerController {
   }
 
   private buildWindGlider(): void {
-    const wingMat = createToonMaterial(0xe0f2fe, {
-      emissive: 0x38bdf8,
-      emissiveIntensity: 0.35,
-      side: THREE.DoubleSide,
-    });
-    const frameMat = createToonMaterial(0x0f766e);
-    const wingGeo = new THREE.BoxGeometry(1.15, 0.04, 0.65);
-    const wingL = new THREE.Mesh(wingGeo, wingMat);
-    wingL.position.set(-0.68, 1.48, -0.25);
-    wingL.rotation.z = 0.18;
-    wingL.rotation.y = 0.2;
-    const wingR = new THREE.Mesh(wingGeo, wingMat);
-    wingR.position.set(0.68, 1.48, -0.25);
-    wingR.rotation.z = -0.18;
-    wingR.rotation.y = -0.2;
-    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.6), frameMat);
-    spine.position.set(0, 1.48, -0.25);
-
-    this.gliderMesh.add(wingL, wingR, spine);
+    // Curved streams follow the back and taper out behind each arm.
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 4; i++) {
+        const path = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * 0.18, 1.34, -0.16),
+          new THREE.Vector3(side * 0.7, 1.52 - i * 0.09, -0.42),
+          new THREE.Vector3(side * (1.32 - i * 0.15), 1.66 - i * 0.16, -0.85),
+          new THREE.Vector3(side * (1.72 - i * 0.23), 1.9 - i * 0.28, -1.52),
+        ]);
+        const geometry = new THREE.TubeGeometry(path, 16, 0.025, 5);
+        const vertices = geometry.attributes.position;
+        const point = new THREE.Vector3();
+        for (let n = 0; n < vertices.count; n++) {
+          const t = Math.floor(n / 6) / 16;
+          point.fromBufferAttribute(vertices, n).lerp(path.getPointAt(t), t * t);
+          vertices.setXYZ(n, point.x, point.y, point.z);
+        }
+        this.gliderMesh.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+          color: i % 2 ? 0x53e5ff : 0xd4fff9, transparent: true, opacity: 0.8,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        })));
+      }
+    }
     this.gliderMesh.visible = false;
   }
 
@@ -362,6 +367,21 @@ export class PlayerController {
     return true;
   }
 
+  triggerStorm(vfx: VfxSystem, onHit: ShurikenHitCallback): boolean {
+    if (this.cdStorm > 0 || !this.canStartAction() || this.actionKind !== 'none') return false;
+    this.cdStorm = 12;
+    this.iFrameTimer = Math.max(this.iFrameTimer, 1.2);
+    this.heal(750, vfx);
+    sound.playBurst();
+    vfx.spawnShockwaveRing(this.position, 0x63facc, 5, 0.45);
+    for (let i = 0; i < 12; i++) {
+      const angle = this.facingYaw + i * Math.PI / 6;
+      const dir = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
+      vfx.spawnShuriken(this.position.clone(), dir, this.shurikenTemplate, 450, onHit);
+    }
+    return true;
+  }
+
   triggerBurstQ(): boolean {
     if (this.cdBurstQ > 0 || this.isDefeated) return false;
     if (!this.canStartAction()) {
@@ -422,6 +442,7 @@ export class PlayerController {
     this.bufferedCommand = null;
     this.dashTimer = 0;
     this.gliding = false;
+    this.gliderMesh.visible = false;
     this.hp = Math.max(0, this.hp - amount);
     this.iFrameTimer = 0.55;
     this.horizontalVelocity.multiplyScalar(0.2);
@@ -478,6 +499,7 @@ export class PlayerController {
         command();
       }
     }
+    this.cdStorm = Math.max(0, this.cdStorm - dt);
     this.cdSkillE = Math.max(0, this.cdSkillE - dt);
     this.cdBurstQ = Math.max(0, this.cdBurstQ - dt);
     this.cdDash = Math.max(0, this.cdDash - dt);
@@ -490,8 +512,6 @@ export class PlayerController {
     } else {
       this.stamina = Math.min(this.maxStamina, this.stamina + 16 * dt);
     }
-    this.gliderMesh.visible = this.gliding;
-
     if (this.comboResetTimer > 0) {
       this.comboResetTimer -= dt;
       if (this.comboResetTimer <= 0 && this.actionKind === 'none') {
@@ -544,8 +564,9 @@ export class PlayerController {
     for (const obs of obstacles) {
       const dx = this.position.x - obs.x;
       const dz = this.position.z - obs.z;
-      const dist = Math.hypot(dx, dz);
       const minD = obs.radius + 0.45;
+      if (Math.abs(dx) >= minD || Math.abs(dz) >= minD) continue;
+      const dist = Math.hypot(dx, dz);
       if (dist < minD && dist > 0.0001) {
         const push = (minD - dist) / dist;
         this.position.x += dx * push;
@@ -581,12 +602,14 @@ export class PlayerController {
       this.velY -= 21 * dt;
     }
     this.position.y += this.velY * dt;
-    if (this.position.y <= groundY) {
+    // Follow small downhill steps without restarting the landing animation.
+    const followSlope = wasGrounded && this.velY <= 0 && this.position.y - groundY <= 0.25;
+    if (this.position.y <= groundY || followSlope) {
       this.position.y = groundY;
       this.velY = 0;
       this.grounded = true;
       this.gliding = false;
-      if (!swimming && !wasGrounded && this.hurtTimer <= 0 && this.actionKind === 'none') {
+      if (!touching && !wasGrounded && this.hurtTimer <= 0 && this.actionKind === 'none') {
         this.landingTimer = 0.18;
         this.playClip('land', 0.05, (this.actions.land?.getClip().duration ?? 0.24) / 0.24, true);
       }
@@ -600,9 +623,11 @@ export class PlayerController {
         const point = new THREE.Vector3(x, WATER_LEVEL, z);
         vfx.spawnWaterRipple(point, enteredWater);
         sound.playStep('water');
-      } else sound.playStep(getBridgeDeckHeight(x, z) !== null ? 'stone' : 'grass');
+      } else sound.playStep(inTown(x,z) || getBridgeDeckHeight(x, z) !== null ? 'stone' : 'grass');
     }
 
+    this.gliderMesh.visible = this.gliding;
+    if (this.gliding) this.gliderMesh.rotation.x = 0.08 * Math.sin(this.animTime * 4);
     this.group.rotation.y = this.facingYaw;
 
     // Combat execution
@@ -625,7 +650,7 @@ export class PlayerController {
             forward: fwd,
             range: ATTACKS.combo1.range,
             arcCos: spec.arc,
-            damage: 210,
+            damage: spec.damage,
             element: 'physical',
           };
         } else if (this.actionKind === 'combo2') {
@@ -636,7 +661,7 @@ export class PlayerController {
             forward: fwd,
             range: ATTACKS.combo2.range,
             arcCos: spec.arc,
-            damage: 250,
+            damage: spec.damage,
             element: 'physical',
           };
         } else if (this.actionKind === 'combo3') {
@@ -648,7 +673,7 @@ export class PlayerController {
             forward: fwd,
             range: ATTACKS.combo3.range,
             arcCos: spec.arc,
-            damage: 380,
+            damage: spec.damage,
             element: 'physical',
           };
         } else if (this.actionKind === 'shuriken' && this.pendingShurikenCallback) {
@@ -656,7 +681,7 @@ export class PlayerController {
             this.projectileOrigin().addScaledVector(fwd, 0.12),
             fwd,
             this.shurikenTemplate,
-            175,
+            spec.damage,
             this.pendingShurikenCallback
           );
         } else if (this.actionKind === 'skillE') {
@@ -670,7 +695,7 @@ export class PlayerController {
                 this.projectileOrigin().addScaledVector(dir, 0.12),
                 dir,
                 this.shurikenTemplate,
-                220,
+                320,
                 this.pendingShurikenCallback
               );
             }
@@ -681,7 +706,7 @@ export class PlayerController {
             forward: fwd,
             range: ATTACKS.skillE.range,
             arcCos: -0.5,
-            damage: 428,
+            damage: spec.damage,
             element: 'electro',
           };
         } else if (this.actionKind === 'burstQ') {
@@ -694,7 +719,7 @@ export class PlayerController {
             forward: fwd,
             range: ATTACKS.burstQ.range,
             arcCos: -1.0,
-            damage: 780,
+            damage: spec.damage,
             element: 'electro',
           };
         }
