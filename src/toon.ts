@@ -61,16 +61,16 @@ export function getGrassTexture(): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#5bb344';
+  ctx.fillStyle = '#cac3a5';
   ctx.fillRect(0, 0, 512, 512);
 
   for (let i = 0; i < 450; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
     const r = 14 + Math.random() * 38;
-    const hue = 94 + Math.random() * 24;
+    const hue = 65 + Math.random() * 18;
     const light = 42 + Math.random() * 18;
-    ctx.fillStyle = `hsla(${hue}, 56%, ${light}%, 0.25)`;
+    ctx.fillStyle = `hsla(${hue}, 16%, ${light}%, 0.14)`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();

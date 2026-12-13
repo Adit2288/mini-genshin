@@ -8,7 +8,7 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
-import { getGroundHeight } from '../src/world';
+import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, WATER_LEVEL } from '../src/world';
 import { prepareKatana } from '../src/assets';
 
 // Preserve the real mesh, skin and VRM metadata. Texture decoding needs a browser,
@@ -151,6 +151,62 @@ test('real enemy manager preserves death animation and cleans defeated actors af
  manager.resolveCollisions(player,[]);
  assert.ok(manager.enemies.every(e=>e.position.toArray().every(Number.isFinite)));
  delete (globalThis as any).document;delete (globalThis as any).window;
+});
+
+test('crossing the river enters wade, swim, wade, and dry while the bridge remains walkable', () => {
+  for (const x of [12, 0]) {
+    reset();
+    const start = getRiverCenterZ(x) + getRiverHalfWidth(x) + 2;
+    player.position.set(x, getGroundHeight(x, start), start);
+    const states: string[] = [];
+    const direction = new THREE.Vector3(0, 0, -1);
+    for (let frame = 0; frame < 720 && player.position.z > start - 13; frame++) {
+      player.update(1/120, direction, [], vfx);
+      if (states.at(-1) !== player.waterState) states.push(player.waterState);
+      if (player.waterState === 'swim') {
+        assert.equal(player.currentClipKey, 'swim');
+        assert.equal(player.triggerDash(direction, vfx), false);
+        assert.ok(Math.abs(player.position.y - (WATER_LEVEL - 0.88)) < 0.05);
+      }
+    }
+    assert.deepEqual(states, x ? ['dry', 'wade', 'swim', 'wade', 'dry'] : ['dry']);
+  }
+});
+
+test('guardian charges the marked lane and the awakened boss follows its rush with a sweep', () => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  try {
+    for (const kind of ['hammer', 'boss']) {
+      reset();
+      const manager = new EnemyManager(new THREE.Scene(), element() as any, assets);
+      const enemy = manager.enemies.find(e => e.type === kind)!;
+      manager.enemies = [enemy];
+      enemy.position.set(8, getGroundHeight(8, 18), 18);
+      enemy.attackCooldown = 0;
+      if (kind === 'boss') enemy.hp = enemy.maxHp * 0.4;
+      player.position.copy(enemy.position).z += 6;
+      const camera = new THREE.PerspectiveCamera();
+      manager.update(1/60, player, camera, vfx);
+      assert.equal(enemy.move, kind === 'hammer' ? 'charge' : 'rush');
+      assert.ok(enemy.lane?.visible);
+      manager.enemies = [enemy];
+      player.position.x += 5;
+      const originX = enemy.position.x;
+      const originZ = enemy.position.z;
+      for (let frame = 0; frame < (kind === 'hammer' ? 88 : 75); frame++) manager.update(1/60, player, camera, vfx);
+      assert.equal(player.hp, player.maxHp);
+      assert.ok(Math.abs(enemy.position.x - originX) < 0.01);
+      assert.ok(enemy.position.z > originZ + 6);
+      assert.equal(enemy.lane?.visible, false);
+      if (kind === 'boss') assert.equal(enemy.move, 'scythe');
+      else assert.equal(enemy.state, 'recover');
+    }
+  } finally {
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
 });
 
 if(process.env.EXPORT_POSES){
