@@ -10,9 +10,13 @@ import {
   getStoneTexture,
   getToonGradientMap,
 } from './toon';
+import {
+  getActiveMap, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
+  getTrailCenterX, ISLAND_RADIUS, SUMMIT, WATER_LEVEL,
+} from './terrain';
+import { buildWisteriaPeak, isSanctuaryPaved, wisteriaPalette, WISTERIA_TREES } from './wisteria';
 
-export const ISLAND_RADIUS = 56;
-export const WATER_LEVEL = -0.45;
+export * from './terrain';
 
 export type TimePhase = 'Day' | 'Afternoon' | 'Night';
 
@@ -22,6 +26,15 @@ export interface Obstacle {
   radius: number;
 }
 
+/** Colours and strengths for one time of day. */
+export interface SkyKey {
+  top: THREE.Color; mid: THREE.Color; hor: THREE.Color; fog: THREE.Color;
+  sunCol: THREE.Color; sunInt: number;
+  hemiSky: THREE.Color; hemiGnd: THREE.Color; hemiInt: number;
+  cloud: THREE.Color; waterShallow: THREE.Color; waterDeep: THREE.Color;
+  stars: number; lantern: number;
+}
+
 export interface WorldHandles {
   obstacles: Obstacle[];
   getTimePhaseLabel: () => TimePhase;
@@ -29,83 +42,7 @@ export interface WorldHandles {
   update: (dt: number, elapsed: number) => void;
 }
 
-/**
- * S-curve river centerline Z coordinate as a function of X.
- */
-export function getRiverCenterZ(x: number): number {
-  return Math.sin(x * 0.085) * 4.5 - 1.5;
-}
-
-export function getRiverHalfWidth(x: number): number {
-  return 3.4 + Math.cos(x * 0.14) * 0.45;
-}
-
-/**
- * Winding dirt trail centerline X coordinate as a function of Z.
- */
-export function getTrailCenterX(z: number): number {
-  return Math.sin(z * 0.09) * 3.8;
-}
-
-/**
- * Checks if (x, z) is on the arched stone bridge crossing the river at X in [-2.4, 2.4].
- */
-export function getBridgeDeckHeight(x: number, z: number): number | null {
-  if (Math.abs(x) > 2.35) return null;
-  const riverZ = getRiverCenterZ(0);
-  const spanHalf = getRiverHalfWidth(0) + 1.8;
-  const dz = z - riverZ;
-  if (Math.abs(dz) > spanHalf) return null;
-  const t = dz / spanHalf;
-  return 0.45 + (1 - t * t) * 0.9;
-}
-
-/**
- * Natural rolling Mondstadt-style terrain height (Spawn Hill -> River Valley -> Ruins Plateau).
- */
-export function getTerrainOnlyHeight(x: number, z: number): number {
-  const dist = Math.hypot(x, z);
-  const edgeDip = Math.max(0, (dist - (ISLAND_RADIUS - 5.5)) * 0.24);
-
-  const riverZ = getRiverCenterZ(x);
-  const halfW = getRiverHalfWidth(x);
-  const distToRiver = Math.abs(z - riverZ);
-
-  // Gentle overlook hill at south (+Z) & elevated ruins terrace at north (-Z)
-  const spawnHill = Math.max(0, (z - 12) * 0.12);
-  const ruinTerrace = Math.max(0, (-z - 10) * 0.08);
-  const rolling =
-    Math.sin(x * 0.065) * Math.cos(z * 0.065) * 0.85 +
-    Math.sin(x * 0.14 + z * 0.11) * 0.28;
-
-  // Keep central ruins arena (-24.. -12) reasonably level for boss fighting
-  const inArena = Math.max(0, 1 - Math.hypot(x, z + 20) / 13);
-  const leveled = THREE.MathUtils.lerp(rolling + spawnHill + ruinTerrace, 1.05, inArena * 0.72);
-
-  const bank = distToRiver / halfW;
-  const bed = WATER_LEVEL - 1.65 + 1.65 * THREE.MathUtils.smoothstep(bank, 0.08, 1);
-  const land = leveled - edgeDip;
-  const terrain = THREE.MathUtils.lerp(bed, Math.max(WATER_LEVEL + 0.18, land),
-    THREE.MathUtils.smoothstep(bank, 0.98, 1.35)) +
-    Math.min(0, land - WATER_LEVEL - 0.18) * THREE.MathUtils.smoothstep(bank, 1.35, 1.9);
-  const distanceToAbutment = Math.abs(Math.abs(z - getRiverCenterZ(0)) - getRiverHalfWidth(0) - 1.8);
-  const ramp = (1 - THREE.MathUtils.smoothstep(distanceToAbutment, 0, 1.6)) *
-    (1 - THREE.MathUtils.smoothstep(Math.abs(x), 2.3, 3.2));
-  return THREE.MathUtils.lerp(terrain, 0.44, ramp);
-}
-
-export function getGroundHeight(x: number, z: number): number {
-  const bridgeH = getBridgeDeckHeight(x, z);
-  if (bridgeH !== null) return bridgeH;
-  return getTerrainOnlyHeight(x, z);
-}
-
-export function riverDepth(x: number, z: number): number {
-  if (getBridgeDeckHeight(x, z) !== null || Math.abs(z - getRiverCenterZ(x)) > getRiverHalfWidth(x)) return 0;
-  return Math.max(0, WATER_LEVEL - getTerrainOnlyHeight(x, z));
-}
-
-function seededRandom(seed: number): () => number {
+export function seededRandom(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
   return () => {
@@ -161,6 +98,7 @@ function scatterInstancedModel(
 export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandles {
   const rand = seededRandom(303);
   const obstacles: Obstacle[] = [];
+  const onPeak = getActiveMap() === 'wisteria';
 
   const leafSprays = new LeafSprays(seededRandom(911));
   const identity = new THREE.Matrix4();
@@ -258,6 +196,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   const cSand = new THREE.Color(0xd1bc92);
   const cStone = new THREE.Color(0x9ca3af);
   const cTmp = new THREE.Color();
+  const cPetals = new THREE.Color(0xe5a3c4);
 
   for (let i = 0; i < posAttr.count; i++) {
     const u = posAttr.getX(i);
@@ -284,7 +223,17 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     cTmp.copy(cGrass);
     cTmp.lerp(cDirt, trailMix * 0.85);
     cTmp.lerp(cSand, bankMix);
-    cTmp.lerp(cStone, ruinFloorMix * 0.72);
+    if (onPeak) {
+      // Paving along the axis, bare rock on steep ground, fallen petals under the trees.
+      const steep = Math.hypot(getTerrainOnlyHeight(vx + 0.5, vz) - gh, getTerrainOnlyHeight(vx, vz + 0.5) - gh) * 2;
+      let petals = 0;
+      for (const tree of WISTERIA_TREES) petals = Math.max(petals, 1 - Math.hypot(vx - tree.x, vz - tree.z) / (5.5 * tree.s));
+      cTmp.lerp(cPetals, Math.max(0, petals) * 0.75);
+      cTmp.lerp(cStone, THREE.MathUtils.smoothstep(steep, 0.55, 1.1) * 0.75);
+      cTmp.lerp(cStone, 0.8 * (1 - THREE.MathUtils.smoothstep(Math.hypot(vx, vz - SUMMIT.courtZ), 8.5, 10.5)));
+    } else {
+      cTmp.lerp(cStone, ruinFloorMix * 0.72);
+    }
     colorArr[i * 3] = cTmp.r;
     colorArr[i * 3 + 1] = cTmp.g;
     colorArr[i * 3 + 2] = cTmp.b;
@@ -392,162 +341,168 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   riverMesh.position.y = WATER_LEVEL;
   scene.add(riverMesh);
 
-  // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
-  const bridgeGroup = new THREE.Group();
-  const bridgeStoneMat = createToonMaterial(0xcbd5e1, { map: stoneTex });
-  const trimStoneMat = createToonMaterial(0x94a3b8, { map: stoneTex });
-  const spanHalf = getRiverHalfWidth(0) + 1.8;
-  const riverMidZ = getRiverCenterZ(0);
-  const segs = 16;
-
-  for (let i = 0; i < segs; i++) {
-    const t = -1 + (i / (segs - 1)) * 2;
-    const pz = riverMidZ + t * spanHalf;
-    const py = 0.45 + (1 - t * t) * 0.9;
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.26, 0.76), bridgeStoneMat);
-    slab.position.set(0, py - 0.13, pz);
-    slab.rotation.x = Math.atan((2 * t * 0.9) / spanHalf);
-    slab.castShadow = true;
-    slab.receiveShadow = true;
-    bridgeGroup.add(slab);
-
-    // Side stone curb rails
-    for (const sideX of [-2.2, 2.2]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.48, 0.74), trimStoneMat);
-      rail.position.set(sideX, py + 0.18, pz);
-      rail.rotation.x = slab.rotation.x;
-      rail.castShadow = true;
-      bridgeGroup.add(rail);
-    }
-  }
-
+  // Lanterns brighten at night on both maps.
   const lanternLights: THREE.PointLight[] = [];
   const lanternCores: THREE.MeshBasicMaterial[] = [];
 
-  function addTorch(x: number, y: number, z: number): void {
-    if (pack.candelabrum) {
-      const torch = pack.candelabrum.clone();
-      torch.position.set(x, y, z);
-      scene.add(torch);
-    } else {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.5, 8), trimStoneMat);
-      post.position.set(x, y + 0.75, z);
-      scene.add(post);
-    }
+  const peak = onPeak ? buildWisteriaPeak({ scene, obstacles, lanternLights }) : null;
 
-    const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.05, 0.45) });
-    lanternCores.push(coreMat);
-    const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), coreMat);
-    flame.position.set(x, y + 1.95, z);
-    scene.add(flame);
+  function buildIslandLandmarks(): void {
+    // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
+    const bridgeGroup = new THREE.Group();
+    const bridgeStoneMat = createToonMaterial(0xcbd5e1, { map: stoneTex });
+    const trimStoneMat = createToonMaterial(0x94a3b8, { map: stoneTex });
+    const spanHalf = getRiverHalfWidth(0) + 1.8;
+    const riverMidZ = getRiverCenterZ(0);
+    const segs = 16;
 
-    const pLight = new THREE.PointLight(0xffb74d, 0.0, 12);
-    pLight.position.set(x, y + 2.05, z);
-    scene.add(pLight);
-    lanternLights.push(pLight);
-  }
-
-  for (const sx of [-2.35, 2.35]) {
-    for (const sz of [-spanHalf * 0.92, spanHalf * 0.92]) {
-      const pz = riverMidZ + sz;
-      const t = sz / spanHalf;
+    for (let i = 0; i < segs; i++) {
+      const t = -1 + (i / (segs - 1)) * 2;
+      const pz = riverMidZ + t * spanHalf;
       const py = 0.45 + (1 - t * t) * 0.9;
-      addTorch(sx, py, pz);
-    }
-  }
-  scene.add(bridgeGroup);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.26, 0.76), bridgeStoneMat);
+      slab.position.set(0, py - 0.13, pz);
+      slab.rotation.x = Math.atan((2 * t * 0.9) / spanHalf);
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      bridgeGroup.add(slab);
 
-  // 6. Real Sculpted Stone Ruins around Boss Courtyard (z around -20)
-  if (pack.columns.length > 0) {
-    const columnSpots = [
-      { x: -9.5, z: -15.5, idx: 0, rot: 0.2 },
-      { x: 9.5, z: -15.5, idx: 0, rot: 1.4 },
-      { x: -11.5, z: -24.5, idx: 1, rot: 0.9 },
-      { x: 11.5, z: -24.5, idx: 2, rot: 2.1 },
-      { x: -4.2, z: -29.0, idx: 0, rot: 0.5 },
-      { x: 4.2, z: -29.0, idx: 0, rot: 2.8 },
-    ];
-    for (const cs of columnSpots) {
-      const tmpl = pack.columns[cs.idx % pack.columns.length];
-      const col = tmpl.clone();
-      col.position.set(cs.x, getTerrainOnlyHeight(cs.x, cs.z) - 0.1, cs.z);
-      col.rotation.y = cs.rot;
-      scene.add(col);
-      obstacles.push({ x: cs.x, z: cs.z, radius: 0.95 });
-    }
-    // Ruins entrance torches
-    addTorch(-5.2, getGroundHeight(-5.2, -13.5), -13.5);
-    addTorch(5.2, getGroundHeight(5.2, -13.5), -13.5);
-  }
-
-  // Broken courses of dressed stone around the courtyard. The gaps are wide enough to dodge through.
-  const blocks: THREE.Matrix4[] = [];
-  const tones: THREE.Color[] = [];
-  for (const [cx, cz, yaw] of [[-8, -27, 0.3], [8, -27, -0.3], [-12, -19, 1.25]]) {
-    for (let col = 0; col < 6; col++) {
-      const rows = [2, 3, 4, 4, 3, 1][col];
-      for (let row = 0; row < rows; row++) {
-        const along = (col - 2.5 + (row % 2) * 0.38) * 0.94;
-        const x = cx + Math.cos(yaw) * along, z = cz - Math.sin(yaw) * along;
-        const block = new THREE.Object3D();
-        block.position.set(x, getTerrainOnlyHeight(x, z) + row * 0.46 + 0.14, z);
-        block.rotation.set(0, yaw + (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.05);
-        block.scale.set(0.92, 0.48, 0.72 + 0.1 * rand());
-        block.updateMatrix();
-        blocks.push(block.matrix);
-        tones.push(new THREE.Color(row === rows - 1 ? 0x9eac93 : 0x949d9e).multiplyScalar(0.78 + rand() * 0.24));
-        if (row === 0) obstacles.push({ x, z, radius: 0.53 });
+      // Side stone curb rails
+      for (const sideX of [-2.2, 2.2]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.48, 0.74), trimStoneMat);
+        rail.position.set(sideX, py + 0.18, pz);
+        rail.rotation.x = slab.rotation.x;
+        rail.castShadow = true;
+        bridgeGroup.add(rail);
       }
     }
-  }
-  const masonry = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 1, 0.07),
-    new THREE.MeshLambertMaterial({ map: stoneTex }), blocks.length);
-  blocks.forEach((matrix, i) => { masonry.setMatrixAt(i, matrix); masonry.setColorAt(i, tones[i]); });
-  masonry.castShadow = masonry.receiveShadow = true;
-  scene.add(masonry);
 
-  // 7. Real Sculpted Cherry Blossom Trees & Lush Woodland Trees
-  const sakuraLocations = [
-    { x: -6.5, z: 23.0, s: 1.15 },
-    { x: 7.5, z: 21.5, s: 1.2 },
-    { x: -18.5, z: 10.5, s: 1.3 },
-    { x: 19.0, z: 9.0, s: 1.25 },
-    { x: -19.5, z: -12.0, s: 1.35 },
-    { x: 19.5, z: -14.0, s: 1.3 },
-    { x: 0.0, z: -36.5, s: 1.4 },
-  ];
-  for (let i = 0; i < sakuraLocations.length; i++) {
-    const loc = sakuraLocations[i];
-    if (pack.sakuraTrees.length > 0) {
-      const tree = pack.sakuraTrees[i % pack.sakuraTrees.length].clone();
-      tree.position.set(loc.x, getTerrainOnlyHeight(loc.x, loc.z) - 0.2, loc.z);
+    function addTorch(x: number, y: number, z: number): void {
+      if (pack.candelabrum) {
+        const torch = pack.candelabrum.clone();
+        torch.position.set(x, y, z);
+        scene.add(torch);
+      } else {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.5, 8), trimStoneMat);
+        post.position.set(x, y + 0.75, z);
+        scene.add(post);
+      }
+
+      const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.05, 0.45) });
+      lanternCores.push(coreMat);
+      const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), coreMat);
+      flame.position.set(x, y + 1.95, z);
+      scene.add(flame);
+
+      const pLight = new THREE.PointLight(0xffb74d, 0.0, 12);
+      pLight.position.set(x, y + 2.05, z);
+      scene.add(pLight);
+      lanternLights.push(pLight);
+    }
+
+    for (const sx of [-2.35, 2.35]) {
+      for (const sz of [-spanHalf * 0.92, spanHalf * 0.92]) {
+        const pz = riverMidZ + sz;
+        const t = sz / spanHalf;
+        const py = 0.45 + (1 - t * t) * 0.9;
+        addTorch(sx, py, pz);
+      }
+    }
+    scene.add(bridgeGroup);
+
+    // 6. Real Sculpted Stone Ruins around Boss Courtyard (z around -20)
+    if (pack.columns.length > 0) {
+      const columnSpots = [
+        { x: -9.5, z: -15.5, idx: 0, rot: 0.2 },
+        { x: 9.5, z: -15.5, idx: 0, rot: 1.4 },
+        { x: -11.5, z: -24.5, idx: 1, rot: 0.9 },
+        { x: 11.5, z: -24.5, idx: 2, rot: 2.1 },
+        { x: -4.2, z: -29.0, idx: 0, rot: 0.5 },
+        { x: 4.2, z: -29.0, idx: 0, rot: 2.8 },
+      ];
+      for (const cs of columnSpots) {
+        const tmpl = pack.columns[cs.idx % pack.columns.length];
+        const col = tmpl.clone();
+        col.position.set(cs.x, getTerrainOnlyHeight(cs.x, cs.z) - 0.1, cs.z);
+        col.rotation.y = cs.rot;
+        scene.add(col);
+        obstacles.push({ x: cs.x, z: cs.z, radius: 0.95 });
+      }
+      // Ruins entrance torches
+      addTorch(-5.2, getGroundHeight(-5.2, -13.5), -13.5);
+      addTorch(5.2, getGroundHeight(5.2, -13.5), -13.5);
+    }
+
+    // Broken courses of dressed stone around the courtyard. The gaps are wide enough to dodge through.
+    const blocks: THREE.Matrix4[] = [];
+    const tones: THREE.Color[] = [];
+    for (const [cx, cz, yaw] of [[-8, -27, 0.3], [8, -27, -0.3], [-12, -19, 1.25]]) {
+      for (let col = 0; col < 6; col++) {
+        const rows = [2, 3, 4, 4, 3, 1][col];
+        for (let row = 0; row < rows; row++) {
+          const along = (col - 2.5 + (row % 2) * 0.38) * 0.94;
+          const x = cx + Math.cos(yaw) * along, z = cz - Math.sin(yaw) * along;
+          const block = new THREE.Object3D();
+          block.position.set(x, getTerrainOnlyHeight(x, z) + row * 0.46 + 0.14, z);
+          block.rotation.set(0, yaw + (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.05);
+          block.scale.set(0.92, 0.48, 0.72 + 0.1 * rand());
+          block.updateMatrix();
+          blocks.push(block.matrix);
+          tones.push(new THREE.Color(row === rows - 1 ? 0x9eac93 : 0x949d9e).multiplyScalar(0.78 + rand() * 0.24));
+          if (row === 0) obstacles.push({ x, z, radius: 0.53 });
+        }
+      }
+    }
+    const masonry = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 1, 0.07),
+      new THREE.MeshLambertMaterial({ map: stoneTex }), blocks.length);
+    blocks.forEach((matrix, i) => { masonry.setMatrixAt(i, matrix); masonry.setColorAt(i, tones[i]); });
+    masonry.castShadow = masonry.receiveShadow = true;
+    scene.add(masonry);
+
+    // 7. Real Sculpted Cherry Blossom Trees & Lush Woodland Trees
+    const sakuraLocations = [
+      { x: -6.5, z: 23.0, s: 1.15 },
+      { x: 7.5, z: 21.5, s: 1.2 },
+      { x: -18.5, z: 10.5, s: 1.3 },
+      { x: 19.0, z: 9.0, s: 1.25 },
+      { x: -19.5, z: -12.0, s: 1.35 },
+      { x: 19.5, z: -14.0, s: 1.3 },
+      { x: 0.0, z: -36.5, s: 1.4 },
+    ];
+    for (let i = 0; i < sakuraLocations.length; i++) {
+      const loc = sakuraLocations[i];
+      if (pack.sakuraTrees.length > 0) {
+        const tree = pack.sakuraTrees[i % pack.sakuraTrees.length].clone();
+        tree.position.set(loc.x, getTerrainOnlyHeight(loc.x, loc.z) - 0.2, loc.z);
+        tree.rotation.y = rand() * Math.PI * 2;
+        tree.scale.setScalar(loc.s);
+        scene.add(tree);
+        leafSprays.collect(tree, identity, true, 4);
+        obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
+      }
+    }
+
+    // Green woodland trees scattered around hills & cliffs
+    for (let i = 0; i < 16; i++) {
+      if (pack.trees.length === 0) break;
+      const a = (i / 16) * Math.PI * 2 + (rand() - 0.5) * 0.2;
+      const r = 26 + rand() * (ISLAND_RADIUS - 30);
+      const tx = Math.cos(a) * r;
+      const tz = Math.sin(a) * r;
+      if (Math.abs(tz - getRiverCenterZ(tx)) < getRiverHalfWidth(tx) + 2.8) continue;
+      if (Math.abs(tx - getTrailCenterX(tz)) < 4.5) continue;
+
+      const tree = pack.trees[i % pack.trees.length].clone();
+      const sc = 0.95 + rand() * 0.5;
+      tree.position.set(tx, getTerrainOnlyHeight(tx, tz) - 0.2, tz);
       tree.rotation.y = rand() * Math.PI * 2;
-      tree.scale.setScalar(loc.s);
+      tree.scale.setScalar(sc);
       scene.add(tree);
-      leafSprays.collect(tree, identity, true, 4);
-      obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
+      leafSprays.collect(tree, identity, false, 2);
+      obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
     }
   }
-
-  // Green woodland trees scattered around hills & cliffs
-  for (let i = 0; i < 16; i++) {
-    if (pack.trees.length === 0) break;
-    const a = (i / 16) * Math.PI * 2 + (rand() - 0.5) * 0.2;
-    const r = 26 + rand() * (ISLAND_RADIUS - 30);
-    const tx = Math.cos(a) * r;
-    const tz = Math.sin(a) * r;
-    if (Math.abs(tz - getRiverCenterZ(tx)) < getRiverHalfWidth(tx) + 2.8) continue;
-    if (Math.abs(tx - getTrailCenterX(tz)) < 4.5) continue;
-
-    const tree = pack.trees[i % pack.trees.length].clone();
-    const sc = 0.95 + rand() * 0.5;
-    tree.position.set(tx, getTerrainOnlyHeight(tx, tz) - 0.2, tz);
-    tree.rotation.y = rand() * Math.PI * 2;
-    tree.scale.setScalar(sc);
-    scene.add(tree);
-    leafSprays.collect(tree, identity, false, 2);
-    obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
-  }
+  if (!onPeak) buildIslandLandmarks();
 
   // 8. Real Sculpted Mossy Rocks & Rim Boulders
   if (pack.rocks.length > 0) {
@@ -560,6 +515,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       const rx = Math.cos(a) * dist;
       const rz = Math.sin(a) * dist;
       if (Math.abs(rz - getRiverCenterZ(rx)) < getRiverHalfWidth(rx) + 1.4) continue;
+      if (onPeak && isSanctuaryPaved(rx, rz)) continue;
       rockTransforms[i % pack.rocks.length].push({
         pos: new THREE.Vector3(rx, getTerrainOnlyHeight(rx, rz) - 0.35, rz),
         rotY: rand() * Math.PI * 2,
@@ -601,6 +557,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       if (Math.abs(bz - getRiverCenterZ(bx)) < getRiverHalfWidth(bx) + 1.8) continue;
       if (Math.abs(bx - getTrailCenterX(bz)) < 3.6 && bz > -20 && bz < 28) continue;
       if (Math.hypot(bx, bz + 20) < 9.5) continue;
+      if (onPeak && isSanctuaryPaved(bx, bz)) continue;
       bushTransforms[i % pack.bushes.length].push({
         pos: new THREE.Vector3(bx, getTerrainOnlyHeight(bx, bz) - 0.12, bz),
         rotY: rand() * Math.PI * 2,
@@ -632,6 +589,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       if (Math.abs(gz - getRiverCenterZ(gx)) < getRiverHalfWidth(gx) + 1.2) continue;
       if (Math.abs(gx - getTrailCenterX(gz)) < 2.2 && gz > -20 && gz < 28) continue;
       if (Math.hypot(gx, gz + 20) < 8.5) continue;
+      if (onPeak && isSanctuaryPaved(gx, gz)) continue;
       grassTransforms[i % pack.grassTufts.length].push({
         pos: new THREE.Vector3(gx, getTerrainOnlyHeight(gx, gz) - 0.08, gz),
         rotY: rand() * Math.PI * 2,
@@ -652,6 +610,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       const fz = Math.sin(a) * r;
       if (Math.abs(fz - getRiverCenterZ(fx)) < getRiverHalfWidth(fx) + 1.4) continue;
       if (Math.hypot(fx, fz + 20) < 8.5) continue;
+      if (onPeak && isSanctuaryPaved(fx, fz)) continue;
       flowerTransforms.push({
         pos: new THREE.Vector3(fx, getTerrainOnlyHeight(fx, fz) - 0.04, fz),
         rotY: rand() * Math.PI * 2,
@@ -663,7 +622,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   // 10. Distant Horizon Mountains + Floating Islands + Clouds
   const mtnMat = createToonMaterial(0x647d96);
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < (onPeak ? 0 : 16); i++) {
     const a = (i / 16) * Math.PI * 2 + 0.15;
     const dist = 128 + rand() * 35;
     const h = 36 + rand() * 34;
@@ -698,7 +657,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   }
 
   // 11. Falling Cherry Blossom Petals + Night Fireflies
-  const petalCount = 80;
+  // The peak has its own, denser petal fall.
+  const petalCount = onPeak ? 0 : 80;
   const petalTex = getPetalTexture();
   const petals: { sprite: THREE.Sprite; speedY: number; phase: number; drift: number }[] = [];
   for (let i = 0; i < petalCount; i++) {
@@ -755,7 +715,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   let timeOfDay = 0.08;
   const cycleSpeed = 1 / 90;
 
-  const dayKey = {
+  const dayKey: SkyKey = {
     top: new THREE.Color(0x2563eb),
     mid: new THREE.Color(0x7dd3fc),
     hor: new THREE.Color(0xe0f2fe),
@@ -772,7 +732,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     lantern: 0,
   };
 
-  const afternoonKey = {
+  const afternoonKey: SkyKey = {
     top: new THREE.Color(0x3b82f6),
     mid: new THREE.Color(0xfdba74),
     hor: new THREE.Color(0xfb7185),
@@ -789,7 +749,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     lantern: 0.9,
   };
 
-  const nightKey = {
+  const nightKey: SkyKey = {
     top: new THREE.Color(0x050816),
     mid: new THREE.Color(0x111c3a),
     hor: new THREE.Color(0x1e293b),
@@ -805,6 +765,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     stars: 1.0,
     lantern: 2.5,
   };
+
+  if (onPeak) {
+    Object.assign(dayKey, wisteriaPalette.day);
+    Object.assign(afternoonKey, wisteriaPalette.afternoon);
+    Object.assign(nightKey, wisteriaPalette.night);
+    fog.density = 0.0062;
+  }
 
   function applyAtmosphere(t: number): void {
     let a = dayKey;
@@ -838,6 +805,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     cloudMat.color.lerpColors(a.cloud, b.cloud, k);
     riverUniforms.uShallowColor.value.lerpColors(a.waterShallow, b.waterShallow, k);
     riverUniforms.uDeepColor.value.lerpColors(a.waterDeep, b.waterDeep, k);
+
+    peak?.setSky(skyUniforms.horizonColor.value, cloudMat.color, sunLight.intensity);
 
     const lanternStrength = THREE.MathUtils.lerp(a.lantern, b.lantern, k);
     for (const pl of lanternLights) pl.intensity = lanternStrength;
@@ -884,6 +853,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       riverUniforms.uTime.value = elapsed;
       timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;
       applyAtmosphere(timeOfDay);
+
+      peak?.update(elapsed);
 
       for (const p of petals) {
         p.sprite.position.y -= p.speedY * dt;

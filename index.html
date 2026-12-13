@@ -8,6 +8,12 @@
   <body>
     <canvas id="game-canvas"></canvas>
 
+    <div id="map-menu" class="map-menu hidden">
+      <h1>CRONIC 3.0</h1>
+      <p>Choose where to fight</p>
+      <div id="map-cards" class="map-cards"></div>
+    </div>
+
     <div id="loading-banner" class="loading-banner">Loading Cronic 3.0 World &amp; Animations...</div>
 
     <div id="hud">
@@ -43,6 +49,9 @@
         </button>
         <button id="btn-help" class="pill action-pill" type="button" title="Controls (H)">
           ?
+        </button>
+        <button id="btn-map" class="pill action-pill" type="button" title="Change map (starts a new run)">
+          Maps
         </button>
         <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
           Load .VRM

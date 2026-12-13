@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { loadAllGameAssets, loadVrmFromFile } from './assets';
-import { buildWorld, getRiverCenterZ, ISLAND_RADIUS } from './world';
+import { buildWorld, getRiverCenterZ, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
@@ -78,8 +78,40 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
+/** Map choice. `?map=` or `?villain=` links skip the menu. */
+function chooseMap(): Promise<MapId> {
+  const asked = params.get('map');
+  if (asked && asked in MAPS) return Promise.resolve(asked as MapId);
+  if (firstVillain) return Promise.resolve('island');
+  const menu = document.getElementById('map-menu')!;
+  const cards = document.getElementById('map-cards')!;
+  return new Promise((resolve) => {
+    for (const [id, map] of Object.entries(MAPS)) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'map-card';
+      card.innerHTML = `<img src="./maps/${id}.jpg" alt="" /><b>${map.name}</b><span>${map.blurb}</span>`;
+      card.addEventListener('click', () => {
+        menu.classList.add('hidden');
+        resolve(id as MapId);
+      });
+      cards.append(card);
+    }
+    menu.classList.remove('hidden');
+    (cards.firstElementChild as HTMLElement).focus();
+  });
+}
+
+document.getElementById('btn-map')!.addEventListener('click', () => {
+  // Maps are built once per page load, so changing map starts a fresh run.
+  location.search = lowQuality ? '?quality=low' : '';
+});
+
 async function initGame(): Promise<void> {
-  const assets = await loadAllGameAssets();
+  // Assets load behind the menu, so choosing a map rarely means waiting.
+  const loading = loadAllGameAssets();
+  setActiveMap(await chooseMap());
+  const assets = await loading;
   loadingBanner.classList.add('hidden');
 
   const world = buildWorld(scene, assets.worldPack);

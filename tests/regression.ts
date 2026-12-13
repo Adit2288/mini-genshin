@@ -8,7 +8,8 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
-import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, WATER_LEVEL } from '../src/world';
+import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
+import { buildWisteriaPeak, WISTERIA_TREES } from '../src/wisteria';
 import { prepareKatana } from '../src/assets';
 import { dressVillain, VILLAIN_ORDER, VILLAINS, villainForWave } from '../src/villains';
 
@@ -321,6 +322,55 @@ test('signature attacks: eruptions can be walked out of, volleys fan out, blinks
     last.manager.damageEnemy(last.e, 1e6, 'normal', vfx);
     assert.equal(last.manager.hazards.length, 0);
   } finally {
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
+});
+
+test('Wisteria Peak: player and boss can both travel between the gate and the summit', () => {
+  const context = new Proxy({}, {get: () => () => ({addColorStop(){}}), set: () => true});
+  const element = () => ({style:{}, appendChild(){}, remove(){}, getContext: () => context});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  setActiveMap('wisteria');
+  try {
+    // The courtyard is flat enough to fight on, and the trees stand on dry land.
+    for (let a = 0; a < 6.28; a += 0.3) for (const r of [2, 5, 8.5]) {
+      assert.ok(Math.abs(getTerrainOnlyHeight(Math.cos(a) * r, SUMMIT.courtZ + Math.sin(a) * r) - SUMMIT.height) < 0.05);
+    }
+    for (const t of WISTERIA_TREES) assert.equal(riverDepth(t.x, t.z), 0);
+
+    const peakScene = new THREE.Scene();
+    const obstacles: any[] = [];
+    buildWisteriaPeak({scene: peakScene, obstacles, lanternLights: []});
+    peakScene.traverse((o: any) => {
+      if (o.geometry) assert.ok(o.geometry.attributes.position.array.every(Number.isFinite));
+      if (o.isInstancedMesh) assert.ok(o.instanceMatrix.array.every(Number.isFinite));
+    });
+
+    reset();
+    player.position.set(0, getGroundHeight(0, 22), 22);
+    const north = new THREE.Vector3(0, 0, -1);
+    for (let i = 0; i < 120 * 14 && player.position.z > SUMMIT.courtZ; i++) player.update(1/120, north, obstacles, vfx);
+    assert.ok(player.position.z <= SUMMIT.courtZ, `player stopped at z=${player.position.z}`);
+    assert.ok(Math.abs(player.position.y - SUMMIT.height) < 0.3);
+
+    // The boss chases the player back down the stairs and over the bridge.
+    const manager: any = new EnemyManager(new THREE.Scene(), element() as any, assets);
+    const boss = manager.enemies.find((e: any) => e.type === 'boss');
+    assert.ok(Math.abs(boss.position.y - SUMMIT.height) < 0.1);
+    reset();
+    player.position.set(0, getGroundHeight(0, 5), 5);
+    const camera = new THREE.PerspectiveCamera();
+    for (let i = 0; i < 60 * 15 && boss.position.distanceTo(player.position) > 3.2; i++) {
+      manager.enemies = [boss];
+      boss.attackCooldown = 9;
+      manager.update(1/60, player, camera, vfx);
+      manager.resolveCollisions(player, obstacles);
+    }
+    assert.ok(boss.position.distanceTo(player.position) < 3.6, `boss stuck at ${boss.position.toArray()}`);
+  } finally {
+    setActiveMap('island');
     delete (globalThis as any).document;
     delete (globalThis as any).window;
   }
