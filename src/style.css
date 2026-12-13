@@ -532,7 +532,7 @@ body {
   font-weight: 700;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1420px) {
   .boss-bar {
     top: 64px;
     width: min(320px, 48vw);
@@ -590,7 +590,7 @@ body {
 }
 
 .map-card {
-  width: min(380px, 86vw);
+  width: min(380px, calc((100vw - 112px) / 3));
   padding: 0 0 16px;
   overflow: hidden;
   display: flex;
@@ -628,4 +628,17 @@ body {
   font-size: 14px;
   line-height: 1.4;
   opacity: 0.85;
+}
+
+@media (max-width: 850px) {
+  .map-card { width: min(380px, 84vw); }
+  .map-cards { gap: 16px; }
+}
+
+@media (max-width: 960px) {
+  .top-left-cluster { transform: scale(0.8); transform-origin: top left; }
+  .top-right-panel { max-width: 60vw; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+  .top-right-panel .pill { font-size: 11px; padding: 5px 7px; }
+  .boss-bar { top: 101px; width: 40vw; }
+  .skills-dock { transform: scale(0.83); transform-origin: bottom right; }
 }

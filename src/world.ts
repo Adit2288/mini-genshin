@@ -11,9 +11,10 @@ import {
   getToonGradientMap,
 } from './toon';
 import {
-  getActiveMap, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
+  getActiveMap, inTown, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
   getTrailCenterX, ISLAND_RADIUS, SUMMIT, WATER_LEVEL,
 } from './terrain';
+import { buildWindhaven } from './windhaven';
 import { buildWisteriaPeak, isSanctuaryPaved, wisteriaPalette, WISTERIA_TREES } from './wisteria';
 
 export * from './terrain';
@@ -24,6 +25,7 @@ export interface Obstacle {
   x: number;
   z: number;
   radius: number;
+  blocksCamera?: boolean;
 }
 
 /** Colours and strengths for one time of day. */
@@ -98,12 +100,13 @@ function scatterInstancedModel(
 export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandles {
   const rand = seededRandom(303);
   const obstacles: Obstacle[] = [];
+  const city = getActiveMap() === 'windhaven';
   const onPeak = getActiveMap() === 'wisteria';
 
   const leafSprays = new LeafSprays(seededRandom(911));
   const identity = new THREE.Matrix4();
   const grassTex = getGrassTexture();
-  grassTex.repeat.set(12, 12);
+  grassTex.repeat.setScalar(city ? 33 : 12);
   const stoneTex = getStoneTexture();
 
   // 1. Atmospheric Sky Dome + Stars + Distance Fog
@@ -176,25 +179,27 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = 160;
-  const d = 56;
+  sunLight.shadow.camera.far = city ? 215 : 160;
+  const d = city ? 78 : 56;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
   sunLight.shadow.bias = -0.0005;
-  scene.add(sunLight);
+  if (city) sunLight.target.position.z = -35;
+  scene.add(sunLight, sunLight.target);
 
   // 3. Large Rolling Terrain Mesh with Vertex Splatting (Grass + Dirt Trail + Sandy Riverbank)
-  const topGeo = new THREE.PlaneGeometry(2, 2, 128, 128);
+  const resolution = city ? 256 : 128;
+  const topGeo = new THREE.PlaneGeometry(2, 2, resolution, resolution);
   topGeo.rotateX(-Math.PI / 2);
   const posAttr = topGeo.attributes.position;
   const colorArr = new Float32Array(posAttr.count * 3);
 
-  const cGrass = new THREE.Color(0x90ad79);
+  const cGrass = new THREE.Color(city ? 0xa7ca88 : 0x90ad79);
   const cDirt = new THREE.Color(0xc29b6b);
   const cSand = new THREE.Color(0xd1bc92);
-  const cStone = new THREE.Color(0x9ca3af);
+  const cStone = new THREE.Color(city ? 0xe5e4dc : 0x9ca3af);
   const cTmp = new THREE.Color();
   const cPetals = new THREE.Color(0xe5a3c4);
 
@@ -210,12 +215,12 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
     const riverDist = Math.abs(vz - getRiverCenterZ(vx));
     const halfW = getRiverHalfWidth(vx);
-    const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - halfW * 0.4) / 2.8));
+    const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - (city ? halfW + 0.6 : halfW * 0.4)) / 2.8));
 
     const trailDist = Math.abs(vx - getTrailCenterX(vz));
     const trailMix =
-      vz > -22 && vz < 29 && riverDist > halfW + 1.1
-        ? Math.max(0, 1 - trailDist / 2.6)
+      (city ? vz > -115 && vz < 105 : vz > -22 && vz < 29) && riverDist > halfW + 1.1
+        ? Math.max(0, 1 - trailDist / (city ? 4.8 : 2.6))
         : 0;
 
     const ruinFloorMix = Math.max(0, 1 - Math.hypot(vx, vz + 20) / 9.5);
@@ -231,6 +236,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       cTmp.lerp(cPetals, Math.max(0, petals) * 0.75);
       cTmp.lerp(cStone, THREE.MathUtils.smoothstep(steep, 0.55, 1.1) * 0.75);
       cTmp.lerp(cStone, 0.8 * (1 - THREE.MathUtils.smoothstep(Math.hypot(vx, vz - SUMMIT.courtZ), 8.5, 10.5)));
+    } else if (city) {
+      const street = Math.min(Math.abs(vx) - 4.5, Math.abs(Math.abs(vx) - 25) - 2.4,
+        Math.abs(vz + 51) - 3, Math.abs(vz + 66) - 3, Math.hypot(vx, vz + 51) - 12,
+        Math.hypot(vx, vz + 78) - 14);
+      const paving = inTown(vx, vz) ? 1 - THREE.MathUtils.smoothstep(street, 0, 1.5) : 0;
+
+      cTmp.lerp(cStone, paving);
     } else {
       cTmp.lerp(cStone, ruinFloorMix * 0.72);
     }
@@ -274,7 +286,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   scene.add(underMesh);
 
   // 4. Flowing Animated River
-  const riverGeo = new THREE.PlaneGeometry(ISLAND_RADIUS * 2.02, 1, 96, 18);
+  const riverGeo = new THREE.PlaneGeometry(ISLAND_RADIUS * 2.02, 1, city ? 180 : 96, city ? 32 : 18);
   riverGeo.rotateX(-Math.PI / 2);
   const rPos = riverGeo.attributes.position;
   for (let i = 0; i < rPos.count; i++) {
@@ -502,7 +514,55 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
     }
   }
-  if (!onPeak) buildIslandLandmarks();
+  if (!onPeak && !city) buildIslandLandmarks();
+  const turnMills = city ? buildWindhaven(scene, obstacles, getGroundHeight, WATER_LEVEL) : null;
+  if (city) {
+    // The south trail ends at a broken stone circle with an opening facing town.
+    const ruins = pack.columns.map(() => [] as {pos: THREE.Vector3; rotY: number; scale: number}[]);
+    for (let i = 1; i < 14 && ruins.length; i++) {
+      const angle = i*Math.PI/7;
+      const x = 10*Math.sin(angle), z = 91-10*Math.cos(angle);
+      const scale = 1.18 + 0.32*Math.sin(i*7);
+      ruins[(i%4 === 0 ? 0 : i)%ruins.length].push({
+        pos: new THREE.Vector3(x,getGroundHeight(x,z)-0.25,z), rotY:angle, scale
+      });
+      obstacles.push({x,z,radius:0.82*scale});
+    }
+    ruins.forEach((items,i) => scatterInstancedModel(scene,pack.columns[i],items,true));
+
+    // 7. Real Sculpted Cherry Blossom Trees & Lush Woodland Trees
+    const sakuraLocations = [
+      {x:-8,z:19,s:1.25}, {x:9,z:22,s:1.45}, {x:-18,z:14,s:1.15}, {x:21,z:15,s:1.3},
+      {x:-14,z:-49,s:1.05}, {x:14,z:-49,s:1.02}, {x:-11,z:-67,s:1.2}, {x:11,z:-67,s:1.35},
+      {x:-13,z:-91,s:1.12}, {x:13,z:-91,s:1.2}, {x:-48,z:56,s:1.4}, {x:48,z:56,s:1.4},
+    ];
+    for (let i = 0; i < sakuraLocations.length; i++) {
+      const loc = sakuraLocations[i];
+      if (pack.sakuraTrees.length > 0) {
+        const tree = pack.sakuraTrees[i % pack.sakuraTrees.length].clone();
+        tree.position.set(loc.x, getTerrainOnlyHeight(loc.x, loc.z) - 0.2, loc.z);
+        tree.rotation.y = rand() * Math.PI * 2;
+        tree.scale.setScalar(loc.s);
+        scene.add(tree);
+        leafSprays.collect(tree, identity, true, 4);
+        obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
+      }
+    }
+
+    const forest = pack.trees.map(() => [] as {pos: THREE.Vector3; rotY: number; scale: number}[]);
+    for (let i = 0; i < 345 && forest.length; i++) {
+      const angle = rand() * 2 * Math.PI;
+      const radius = 26 + rand() * 105;
+      const x = Math.cos(angle) * radius, z = Math.sin(angle) * radius;
+      if (inTown(x,z) || Math.abs(z - getRiverCenterZ(x)) < getRiverHalfWidth(x) + 4 ||
+        Math.abs(x - getTrailCenterX(z)) < 6 || Math.hypot(Math.abs(x)-50,z-51) < 14 ||
+        Math.hypot(x,z-91)<14 || Math.hypot(Math.abs(x)-46,z+69) < 9) continue;
+      const scale = 0.88 + rand()*0.94;
+      forest[i % forest.length].push({ pos:new THREE.Vector3(x,getTerrainOnlyHeight(x,z)-0.22,z), rotY:rand()*6.28, scale });
+      obstacles.push({x,z,radius:0.52*scale});
+    }
+    forest.forEach((trees,i) => scatterInstancedModel(scene,pack.trees[i],trees,true));
+  }
 
   // 8. Real Sculpted Mossy Rocks & Rim Boulders
   if (pack.rocks.length > 0) {
@@ -526,10 +586,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     // Riverbank rocks
     for (let i = 0; i < 24; i++) {
       const rx = -ISLAND_RADIUS + 6 + rand() * (ISLAND_RADIUS * 2 - 12);
-      if (Math.abs(rx) < 4.2) continue;
+      if (Math.abs(rx) < (city ? 10 : 4.2)) continue;
       const side = i % 2 === 0 ? 1 : -1;
       const rz = getRiverCenterZ(rx) + side * (getRiverHalfWidth(rx) + 0.6 + rand() * 1.4);
-      if (Math.hypot(rx, rz) > ISLAND_RADIUS - 4) continue;
+      if (inTown(rx,rz) || Math.hypot(rx, rz) > ISLAND_RADIUS - 4) continue;
       rockTransforms[i % pack.rocks.length].push({
         pos: new THREE.Vector3(rx, getTerrainOnlyHeight(rx, rz) - 0.25, rz),
         rotY: rand() * Math.PI * 2,
@@ -549,13 +609,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   // 9. Real Sculpted Bushes, Soft Grass Clumps & Wildflowers (Instanced for 60 FPS!)
   if (pack.bushes.length > 0) {
     const bushTransforms = pack.bushes.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < (city ? 120 : 42); i++) {
       const a = rand() * Math.PI * 2;
       const r = 8 + rand() * (ISLAND_RADIUS - 12);
       const bx = Math.cos(a) * r;
       const bz = Math.sin(a) * r;
-      if (Math.abs(bz - getRiverCenterZ(bx)) < getRiverHalfWidth(bx) + 1.8) continue;
-      if (Math.abs(bx - getTrailCenterX(bz)) < 3.6 && bz > -20 && bz < 28) continue;
+      if (inTown(bx, bz) || Math.abs(bz - getRiverCenterZ(bx)) < getRiverHalfWidth(bx) + 1.8) continue;
+      if (Math.abs(bx - getTrailCenterX(bz)) < 3.6 && bz > -20 && bz < (city ? 105 : 28)) continue;
       if (Math.hypot(bx, bz + 20) < 9.5) continue;
       if (onPeak && isSanctuaryPaved(bx, bz)) continue;
       bushTransforms[i % pack.bushes.length].push({
@@ -581,13 +641,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   if (pack.grassTufts.length > 0) {
     const grassTransforms = pack.grassTufts.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
-    for (let i = 0; i < 650; i++) {
+    for (let i = 0; i < (city ? 2200 : 650); i++) {
       const a = rand() * Math.PI * 2;
       const r = Math.sqrt(rand()) * (ISLAND_RADIUS - 3.0);
       const gx = Math.cos(a) * r;
       const gz = Math.sin(a) * r;
-      if (Math.abs(gz - getRiverCenterZ(gx)) < getRiverHalfWidth(gx) + 1.2) continue;
-      if (Math.abs(gx - getTrailCenterX(gz)) < 2.2 && gz > -20 && gz < 28) continue;
+      if (inTown(gx, gz) || Math.abs(gz - getRiverCenterZ(gx)) < getRiverHalfWidth(gx) + 1.2) continue;
+      if (Math.abs(gx - getTrailCenterX(gz)) < 2.2 && gz > -20 && gz < (city ? 105 : 28)) continue;
       if (Math.hypot(gx, gz + 20) < 8.5) continue;
       if (onPeak && isSanctuaryPaved(gx, gz)) continue;
       grassTransforms[i % pack.grassTufts.length].push({
@@ -603,13 +663,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   if (pack.flowers.length > 0) {
     const flowerTransforms: { pos: THREE.Vector3; rotY: number; scale: number }[] = [];
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < (city ? 480 : 160); i++) {
       const a = rand() * Math.PI * 2;
       const r = 4 + rand() * (ISLAND_RADIUS - 7.5);
       const fx = Math.cos(a) * r;
       const fz = Math.sin(a) * r;
-      if (Math.abs(fz - getRiverCenterZ(fx)) < getRiverHalfWidth(fx) + 1.4) continue;
-      if (Math.hypot(fx, fz + 20) < 8.5) continue;
+      if (inTown(fx, fz) || Math.abs(fz - getRiverCenterZ(fx)) < getRiverHalfWidth(fx) + 1.4) continue;
+      if (city ? Math.abs(fx - getTrailCenterX(fz)) < 2.5 && fz > -20 && fz < 105 : Math.hypot(fx, fz + 20) < 8.5) continue;
       if (onPeak && isSanctuaryPaved(fx, fz)) continue;
       flowerTransforms.push({
         pos: new THREE.Vector3(fx, getTerrainOnlyHeight(fx, fz) - 0.04, fz),
@@ -624,10 +684,21 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   const mtnMat = createToonMaterial(0x647d96);
   for (let i = 0; i < (onPeak ? 0 : 16); i++) {
     const a = (i / 16) * Math.PI * 2 + 0.15;
-    const dist = 128 + rand() * 35;
-    const h = 36 + rand() * 34;
-    const rad = 28 + rand() * 22;
-    const mtn = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mtnMat);
+    const dist = city ? 196 + rand() * 32 : 128 + rand() * 35;
+    const h = city ? 58 + rand() * 52 : 36 + rand() * 34;
+    const rad = city ? 48 + rand() * 24 : 28 + rand() * 22;
+    const ridge = city ? new THREE.ConeGeometry(rad,h,11,5) : new THREE.ConeGeometry(rad,h,7);
+    if (city) {
+      const points = ridge.attributes.position;
+      for (let j=0; j<points.count; j++) {
+        const x = points.getX(j), y = points.getY(j), z = points.getZ(j);
+        const height = y/h+0.5;
+        const crag = 1 + 0.19*Math.sin(0.2*x + i)*Math.cos(0.24*z);
+        points.setXYZ(j,x*crag + 16*height*height, y + 8*Math.sin(x*0.21+z*0.08), z*crag);
+      }
+      ridge.computeVertexNormals();
+    }
+    const mtn = new THREE.Mesh(ridge, mtnMat);
     mtn.position.set(Math.cos(a) * dist, h * 0.35 - 12, Math.sin(a) * dist);
     mtn.rotation.y = rand() * Math.PI;
     scene.add(mtn);
@@ -643,8 +714,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   for (let i = 0; i < 18; i++) {
     const cGrp = new THREE.Group();
     const angle = (i / 18) * Math.PI * 2;
-    const dist = 78 + rand() * 65;
-    const y = i % 2 === 0 ? -6 + rand() * 6 : 22 + rand() * 18;
+    const dist = city ? 145 + rand() * 55 : 78 + rand() * 65;
+    const y = city ? 25 + rand() * 28 : i % 2 === 0 ? -6 + rand() * 6 : 22 + rand() * 18;
     cGrp.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
     for (let k = 0; k < 5; k++) {
       const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(4.5 + rand() * 4.0, 1), cloudMat);
@@ -855,6 +926,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       applyAtmosphere(timeOfDay);
 
       peak?.update(elapsed);
+      turnMills?.(elapsed);
 
       for (const p of petals) {
         p.sprite.position.y -= p.speedY * dt;

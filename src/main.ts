@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { loadAllGameAssets, loadVrmFromFile } from './assets';
-import { buildWorld, getRiverCenterZ, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
+import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
@@ -36,6 +36,7 @@ const srFillEl = document.getElementById('player-sr-fill')!;
 const srTextEl = document.getElementById('player-sr-text')!;
 
 const cdEEl = document.getElementById('cd-e')!;
+const cdStormEl = document.getElementById('cd-r')!;
 const cdQEl = document.getElementById('cd-q')!;
 const cdFEl = document.getElementById('cd-f')!;
 const cdDashEl = document.getElementById('cd-dash')!;
@@ -78,10 +79,18 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
+// The window may resize while the map picker is still open.
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
 /** Map choice. `?map=` or `?villain=` links skip the menu. */
 function chooseMap(): Promise<MapId> {
   const asked = params.get('map');
-  if (asked && asked in MAPS) return Promise.resolve(asked as MapId);
+  if (asked && Object.prototype.hasOwnProperty.call(MAPS, asked)) return Promise.resolve(asked as MapId);
   if (firstVillain) return Promise.resolve('island');
   const menu = document.getElementById('map-menu')!;
   const cards = document.getElementById('map-cards')!;
@@ -110,7 +119,9 @@ document.getElementById('btn-map')!.addEventListener('click', () => {
 async function initGame(): Promise<void> {
   // Assets load behind the menu, so choosing a map rarely means waiting.
   const loading = loadAllGameAssets();
-  setActiveMap(await chooseMap());
+  const mapId = await chooseMap();
+  setActiveMap(mapId);
+  const city = mapId === 'windhaven';
   const assets = await loading;
   loadingBanner.classList.add('hidden');
 
@@ -152,9 +163,24 @@ async function initGame(): Promise<void> {
     return hit;
   };
 
-  let camYaw = 0.12;
-  let camPitch = 0.26;
+  let camYaw = city ? 0 : 0.12;
+  let camPitch = city ? 0.105 : 0.26;
   let camDist = 6.2;
+  camera.position.copy(player.position).add(new THREE.Vector3(
+    Math.sin(camYaw) * Math.cos(camPitch) * camDist,
+    1.42 + Math.sin(camPitch) * camDist,
+    Math.cos(camYaw) * Math.cos(camPitch) * camDist
+  ));
+  const cameraWalls = world.obstacles.filter(o => o.blocksCamera);
+  const district = document.getElementById('district')!;
+  const lake = new Path2D();
+  for (const side of [1,-1]) {
+    for (let i = -ISLAND_RADIUS; i <= ISLAND_RADIUS; i += 2) {
+      const x = side * i;
+      lake.lineTo(x, getRiverCenterZ(x) + side * getRiverHalfWidth(x));
+    }
+  }
+  lake.closePath();
 
   const keys = new Set<string>();
   const moveVec = new THREE.Vector3();
@@ -212,6 +238,8 @@ async function initGame(): Promise<void> {
       lockedEnemyId = next ? next.id : null;
     } else if (code === 'KeyE') {
       player.triggerSkillE(onShurikenHit, getLockedPos());
+    } else if (code === 'KeyR') {
+      player.triggerStorm(vfx, onShurikenHit);
     } else if (code === 'KeyQ') {
       if (player.triggerBurstQ()) shakeIntensity = 0.28;
     } else if (code === 'KeyF') {
@@ -291,19 +319,12 @@ async function initGame(): Promise<void> {
   document.getElementById('btn-skill-e')!.addEventListener('click', () =>
     player.triggerSkillE(onShurikenHit, getLockedPos())
   );
+  document.getElementById('btn-skill-r')!.addEventListener('click', () => player.triggerStorm(vfx, onShurikenHit));
   document.getElementById('btn-skill-q')!.addEventListener('click', () => {
     if (player.triggerBurstQ()) shakeIntensity = 0.28;
   });
   document.getElementById('btn-skill-dash')!.addEventListener('click', () => {
     player.triggerDash(computeCameraRelativeMove(), vfx);
-  });
-
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    composer.setSize(window.innerWidth, window.innerHeight);
-    bloomPass.setSize(window.innerWidth, window.innerHeight);
   });
 
   function updateCooldownBadge(el: HTMLElement, value: number): void {
@@ -319,7 +340,9 @@ async function initGame(): Promise<void> {
     const size = minimapCanvas.width;
     const cx = size / 2;
     const cy = size / 2;
-    const scale = (size * 0.44) / ISLAND_RADIUS;
+    const scale = (size * 0.44) / (city ? 112 : ISLAND_RADIUS);
+    const location = districtName(player.position.x, player.position.z);
+    if (district.textContent !== location) district.textContent = location;
 
     minimapCtx.clearRect(0, 0, size, size);
 
@@ -338,16 +361,37 @@ async function initGame(): Promise<void> {
     minimapCtx.lineWidth = 1.5;
     minimapCtx.stroke();
 
-    minimapCtx.beginPath();
-    for (let x = -ISLAND_RADIUS; x <= ISLAND_RADIUS; x += 2) {
-      const mx = islandCx + x * scale;
-      const mz = islandCy + getRiverCenterZ(x) * scale;
-      if (x === -ISLAND_RADIUS) minimapCtx.moveTo(mx, mz);
-      else minimapCtx.lineTo(mx, mz);
+    minimapCtx.clip();
+    minimapCtx.translate(islandCx, islandCy);
+    minimapCtx.scale(scale,scale);
+    minimapCtx.fillStyle = '#358fae';
+    minimapCtx.fill(lake);
+    if (city) {
+      minimapCtx.fillStyle = 'rgba(217,178,121,0.6)';
+      minimapCtx.fillRect(-35,-112,70,89);
+      minimapCtx.strokeStyle = '#f2dfbb';
+      minimapCtx.lineWidth = 3;
+      minimapCtx.beginPath();
+      minimapCtx.arc(0,91,10,0,Math.PI*2);
+      minimapCtx.stroke();
+      minimapCtx.fillStyle = '#a75c45';
+      for (const side of [-1,1]) {
+        minimapCtx.fillRect(side*29-5,-108,10,78);
+        minimapCtx.fillRect(side*16-4,-94,8,64);
+      }
+      minimapCtx.fillStyle = '#f2dfbb';
+      minimapCtx.fillRect(-35,-24,70,3);
+      minimapCtx.fillRect(-4,-98,8,110);
+      minimapCtx.fillRect(-31,-54,62,6);
+      minimapCtx.fillRect(-31,-81,62,6);
+      minimapCtx.fillStyle = '#424f80';
+      minimapCtx.fillRect(-8,-112,16,16);
+      minimapCtx.fillStyle = '#ffdf84';
+      minimapCtx.fillRect(-3,-107,6,6);
+    } else {
+      minimapCtx.fillStyle = '#ead3a8';
+      minimapCtx.fillRect(-2.35, getRiverCenterZ(0)-getRiverHalfWidth(0)-1.8, 4.7, 2*(getRiverHalfWidth(0)+1.8));
     }
-    minimapCtx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-    minimapCtx.lineWidth = 4.5;
-    minimapCtx.stroke();
     minimapCtx.restore();
 
     for (const e of enemyMgr.enemies) {
@@ -369,7 +413,7 @@ async function initGame(): Promise<void> {
 
     minimapCtx.save();
     minimapCtx.translate(cx, cy);
-    minimapCtx.rotate(camYaw);
+    minimapCtx.rotate(-camYaw);
     minimapCtx.beginPath();
     minimapCtx.moveTo(0, 0);
     minimapCtx.arc(0, 0, 32, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42);
@@ -401,6 +445,7 @@ async function initGame(): Promise<void> {
     srTextEl.textContent = `SR: ${Math.round(player.stamina)} / ${player.maxStamina}`;
 
     updateCooldownBadge(cdEEl, player.cdSkillE);
+    updateCooldownBadge(cdStormEl, player.cdStorm);
     updateCooldownBadge(cdQEl, player.cdBurstQ);
     updateCooldownBadge(cdFEl, player.cdShuriken);
     updateCooldownBadge(cdDashEl, player.cdDash);
@@ -533,6 +578,22 @@ async function initGame(): Promise<void> {
     }
 
     camera.position.lerp(desiredCamPos, Math.min(1, dt * 14));
+    // Shorten the orbit at a facade before it can hide the hero.
+    const vx = camera.position.x - targetLookAt.x, vz = camera.position.z - targetLookAt.z;
+    const lengthSq = vx*vx + vz*vz;
+    let fraction = 1;
+    if (lengthSq > 0.01) for (const wall of cameraWalls) {
+      const dx = wall.x - targetLookAt.x, dz = wall.z - targetLookAt.z;
+      const r = wall.radius + 0.28;
+      if (Math.abs(dx) > Math.abs(vx)+r || Math.abs(dz) > Math.abs(vz)+r) continue;
+      const dot = vx*dx + vz*dz;
+      if (dot <= 0) continue;
+      const discriminant = dot*dot - lengthSq*(dx*dx + dz*dz - r*r);
+      if (discriminant > 0) fraction = Math.min(fraction, (dot-Math.sqrt(discriminant))/lengthSq);
+    }
+    if (fraction < 1) camera.position.lerp(targetLookAt, 1-Math.max(0.05, fraction));
+    const eye = camera.position;
+    if (city) eye.y = Math.max(eye.y, getGroundHeight(eye.x, eye.z)+0.52);
     camera.lookAt(targetLookAt);
 
     enemyMgr.update(dt, player, camera, vfx);
