@@ -17,12 +17,12 @@
 
 ## Maps
 
-| Windhaven | Sakura Isle | Wisteria Peak |
-| --- | --- | --- |
-| ![Windhaven lake and cathedral](./public/maps/windhaven.jpg) | ![Cherry blossom island](./public/maps/island.jpg) | ![Wisteria sanctuary](./public/maps/wisteria.jpg) |
-| Cross Dawn Bridge and fight through the market to High Court. | Swim across the river or defend the bridge to the ruins. | Follow the flower tunnel and climb the stairs to the summit. |
+| Enkanomiya | Windhaven | Sakura Isle | Wisteria Peak |
+| --- | --- | --- | --- |
+| ![Enkanomiya Dainichi Mikoshi ruins](./public/maps/enkanomiya.jpg) | ![Windhaven lake and cathedral](./public/maps/windhaven.jpg) | ![Cherry blossom island](./public/maps/island.jpg) | ![Wisteria sanctuary](./public/maps/wisteria.jpg) |
+| Cross the Bridge of Helios to The Serpent's Heart beneath the blazing Dainichi Mikoshi (`T` toggles Whitenight / Evernight). | Cross Dawn Bridge and fight through the market to High Court. | Swim across the river or defend the bridge to the ruins. | Follow the flower tunnel and climb the stairs to the summit. |
 
-Use **Maps** to start a new run. For lighter graphics, add `?quality=low` to the game URL.
+Choose **Graphics · Performance** on the map screen for integrated graphics. The first click in the world activates mouse look. Hold W and move the mouse to steer. Press Esc for the cursor, then use **Maps** to start a new run.
 
 ## Combat
 
@@ -35,7 +35,10 @@ See [the game guide](./START_HERE.md) for setup, map links, boss abilities and t
 | Action | Input |
 | :--- | :--- |
 | Move | `W` `A` `S` `D` or Arrow Keys |
-| Orbit Camera / Zoom | Right Mouse Drag / Scroll Wheel |
+| Capture or release mouse | Click the world or press `C`. Press `Esc` to release. |
+| Turn / zoom | Move mouse / scroll wheel |
+| Mouse speed | `-` and `+` |
+| Dodge while captured | Right click |
 | Katana 3-Hit Combo | `Left Click` or `J` |
 | Throw Shuriken | `F` |
 | Elemental Skill *(Electro Shuriken Slash)* | `E` |
@@ -43,7 +46,7 @@ See [the game guide](./START_HERE.md) for setup, map links, boss abilities and t
 | Elemental Burst *(Tempest Burst)* | `Q` |
 | Dash *(Invulnerability Frames)* | `Shift` |
 | Jump or toggle glide in the air | `Space` |
-| Target Lock-On | `Tab` or `Middle Click` |
+| Target Lock-On | `Tab` cycles. Middle click locks or releases. |
 | Cycle Time *(Day / Afternoon / Night)* | `T` |
 | Mute / Unmute Audio | `M` |
 

@@ -10,7 +10,8 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
-import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, districtName, ISLAND_RADIUS, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
+import { ENKA, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, districtName, ISLAND_RADIUS, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
+import { buildEnkanomiya, ENKA_TREES } from '../src/enkanomiya';
 import { buildWisteriaPeak, WISTERIA_TREES } from '../src/wisteria';
 import { prepareKatana } from '../src/assets';
 import { dressVillain, VILLAIN_ORDER, VILLAINS, villainForWave } from '../src/villains';
@@ -157,7 +158,7 @@ test('real enemy manager preserves death animation and cleans defeated actors af
  delete (globalThis as any).document;delete (globalThis as any).window;
 });
 
-for (const map of ['island','wisteria','windhaven'] as const) {
+for (const map of ['island','wisteria','windhaven','enkanomiya'] as const) {
   test(`${map} has a swimmable river and a dry bridge`, t => {
     setActiveMap(map);
     t.after(() => setActiveMap('island'));
@@ -457,13 +458,83 @@ test('map selection switches boundaries, boss locations and district labels toge
     setActiveMap('island');
     delete (globalThis as any).document;
   });
-  for (const map of ['windhaven','wisteria','island'] as const) {
+  for (const map of ['enkanomiya','windhaven','wisteria','island'] as const) {
     setActiveMap(map);
     const manager = new EnemyManager(new THREE.Scene(), element() as any, assets);
     const boss = manager.enemies.find(e => e.type === 'boss')!;
-    assert.equal(boss.position.z, map === 'windhaven' ? -78 : -21);
-    assert.equal(ISLAND_RADIUS, map === 'windhaven' ? 138 : 56);
-    assert.equal(districtName(0,-78), map === 'windhaven' ? 'High Court' : map === 'wisteria' ? 'Wisteria Peak' : 'Sakura Isle');
+    assert.equal(boss.position.z, map === 'windhaven' ? -78 : map === 'enkanomiya' ? -24 : -21);
+    assert.equal(ISLAND_RADIUS, map === 'windhaven' ? 138 : map === 'enkanomiya' ? 88 : 56);
+    assert.equal(
+      districtName(0, map === 'enkanomiya' ? -24 : -78),
+      map === 'enkanomiya'
+        ? "The Serpent's Heart"
+        : map === 'windhaven'
+          ? 'High Court'
+          : map === 'wisteria'
+            ? 'Wisteria Peak'
+            : 'Sakura Isle'
+    );
     for (const enemy of manager.enemies) assert.equal(riverDepth(enemy.position.x, enemy.position.z), 0);
   }
+});
+
+test("Enkanomiya: dry route from The Narrows across Bridge of Helios to Serpent's Heart and Dainichi Sanctum", t => {
+  const context = new Proxy({}, {get: () => () => ({addColorStop(){}}), set: () => true});
+  const element = () => ({style:{}, appendChild(){}, remove(){}, getContext: () => context});
+  (globalThis as any).document = {createElement: element};
+  t.after(() => {
+    setActiveMap('island');
+    delete (globalThis as any).document;
+  });
+  setActiveMap('enkanomiya');
+
+  // Serpent's Heart combat dais is level, ghost-trees stand on dry land, and Dainichi Mikoshi district resolves.
+  for (let a = 0; a < 6.28; a += 0.4) {
+    assert.ok(Math.abs(getTerrainOnlyHeight(Math.cos(a) * 8, ENKA.altarZ + Math.sin(a) * 8) - ENKA.altarHeight) < 0.06);
+  }
+  for (const gt of ENKA_TREES) assert.equal(riverDepth(gt.x, gt.z), 0);
+  assert.equal(districtName(0, ENKA.towerZ), 'Dainichi Mikoshi');
+
+  const enkaScene = new THREE.Scene();
+  const obstacles: Obstacle[] = [];
+  const handles = buildEnkanomiya({scene: enkaScene, obstacles, lanternLights: []});
+  handles.update(2.5);
+  handles.setSky(new THREE.Color(0x1b3a70), new THREE.Color(0x233863), 0.98);
+  handles.setSky(new THREE.Color(0xf5e5bf), new THREE.Color(0xdbe4f0), 2.05);
+  enkaScene.traverse((o: any) => {
+    if (o.geometry) assert.ok(o.geometry.attributes.position.array.every(Number.isFinite));
+    if (o.isInstancedMesh) assert.ok(o.instanceMatrix.array.every(Number.isFinite));
+  });
+
+  reset();
+  player.position.set(0, getGroundHeight(0, 22), 22);
+  for (const direction of [-1, 1]) {
+    const input = new THREE.Vector3(0, 0, direction);
+    const end = direction === -1 ? -46 : 21;
+    for (let i = 0; i < 1500 && (end - player.position.z) * direction > 0; i++) {
+      player.update(1 / 60, input, obstacles, vfx);
+      assert.equal(player.waterState, 'dry');
+      assert.equal(player.grounded, true);
+    }
+    assert.ok(Math.abs(player.position.z - end) < 0.25, `Enkanomiya avenue clear to ${end}, got ${player.position.z}`);
+  }
+
+  // Dainichi Mikoshi citadel plinth stops movement past z = -50.
+  player.position.set(0, getGroundHeight(0, -48), -48);
+  for (let i = 0; i < 180; i++) player.update(1 / 60, new THREE.Vector3(0, 0, -1), obstacles, vfx);
+  assert.ok(player.position.z < -49.5 && player.position.z > -51.5, `tower base stops at ${player.position.z}`);
+});
+
+test('turning between clicks redirects the next swing, leaving the current strike intact', () => {
+  reset();
+  const north = player.position.clone().add(new THREE.Vector3(0,0,-10));
+  const east = player.position.clone().add(new THREE.Vector3(10,0,0));
+  player.triggerBasicAttack(north);
+  const first = step(ATTACKS.combo1.duration * .5);
+  player.triggerBasicAttack(east);
+  assert.ok(Math.cos(player.facingYaw) < -.99);
+  const contacts = [...first, ...step(ATTACKS.combo1.duration * .5 + ATTACKS.combo2.duration + .1)];
+  assert.equal(contacts.length, 2);
+  assert.ok(contacts[0].forward.z < -.99);
+  assert.ok(contacts[1].forward.x > .98);
 });

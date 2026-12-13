@@ -11,12 +11,14 @@
     <div id="map-menu" class="map-menu hidden">
       <h1>CRONIC 3.0</h1>
       <p>Choose where to fight</p>
+      <button class="pill action-pill" id="quality" type="button">Graphics</button>
       <div id="map-cards" class="map-cards"></div>
     </div>
 
     <div id="loading-banner" class="loading-banner">Loading Cronic 3.0 World &amp; Animations...</div>
 
     <div id="hud">
+      <div id="mouse-tip" role="status"></div>
       <!-- Top Left: Circular Radar Minimap + Version / Quest Objective -->
       <div class="top-left-cluster">
         <div class="minimap-wrap">
@@ -64,7 +66,11 @@
       <!-- Toggleable Controls Card -->
       <div id="help-card" class="help-card hidden">
         <div><b>WASD</b> Move</div>
-        <div><b>Right-drag / Wheel</b> Camera</div>
+        <div><b>Click / C</b> Capture mouse · <b>Esc</b> Release</div>
+        <div><b>Mouse / Wheel</b> Look / zoom</div>
+        <div><b>− / +</b> Mouse speed</div>
+        <div><b>Right click</b> Dodge while captured</div>
+        <div><b>Middle click</b> Lock / release target</div>
         <div><b>Click / J</b> Katana Combo</div>
         <div><b>F</b> Shuriken</div>
         <div><b>E</b> Electro Slash + Fan</div>

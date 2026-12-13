@@ -136,6 +136,19 @@ export class EnemyManager {
       this.spawnUltimateBoss(0, -78, wave);
       return;
     }
+    if (getActiveMap() === 'enkanomiya') {
+      // Camp 1: The Narrows / Bridge of Helios south approach (dry ground, flanking sightline)
+      this.spawnSlime(-3.8, 7.8);
+      this.spawnSlime(3.8, 8.4);
+      this.spawnHammerBrute(-2.4, 8.8);
+
+      // Camp 2: The Serpent's Heart ritual dais (z = -24)
+      this.spawnHammerBrute(-5.8, -19.5);
+      if (wave >= 2) this.spawnSlime(5.8, -19.5);
+      if (wave >= 3) this.spawnHammerBrute(6.2, -27.5);
+      this.spawnUltimateBoss(0, -24.0, wave);
+      return;
+    }
     // Camp 1: Bridge Crossing Patrol (z = 2..6)
     this.spawnSlime(-3.5, 4.5);
     this.spawnSlime(3.5, 5.2);
@@ -916,11 +929,12 @@ export class EnemyManager {
         : boss ? (e.phase2Triggered && turn % 2 === 0 ? 'rush' : 'crescent') : 'charge';
       e.attackCount = turn + 1;
       this.beginEliteMove(e, next, dir);
-    } else if (dist < (getActiveMap() === 'windhaven' ? (boss ? 22 : 16) : 28) && !inReach) {
+    } else if (dist < (getActiveMap() === 'windhaven' ? (boss ? 22 : 16) : getActiveMap() === 'enkanomiya' ? 34 : 28) && !inReach) {
       const oppositeBank = (player.position.z - getRiverCenterZ(player.position.x)) *
         (e.position.z - getRiverCenterZ(e.position.x)) < 0;
       if (oppositeBank && Math.abs(e.position.x) > 1.6) {
-        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * (getActiveMap() === 'windhaven' ? 16 : 6) - e.position.z).normalize();
+        const approachOffset = getActiveMap() === 'windhaven' ? 16 : getActiveMap() === 'enkanomiya' ? 9.5 : 6;
+        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * approachOffset - e.position.z).normalize();
         e.group.rotation.y = Math.atan2(dir.x, dir.z);
       }
       e.position.addScaledVector(dir, (boss ? e.villain?.speed ?? 3.6 : 2.9) * dt);

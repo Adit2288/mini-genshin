@@ -83,6 +83,7 @@ export class PlayerController {
     this.actionKind = 'none';
     this.actionTimer = 0;
     this.queuedCombo = false;
+    this.comboTarget = null;
     this.pendingShurikenCallback = null;
   }
 
@@ -105,6 +106,7 @@ export class PlayerController {
   private actionDuration = 0;
   private hitTriggered = false;
   private queuedCombo = false;
+  private comboTarget: THREE.Vector3 | null = null;
   private comboStep = 0;
   private comboResetTimer = 0;
   private dashTimer = 0;
@@ -207,6 +209,7 @@ export class PlayerController {
     this.actionDuration = spec.duration;
     this.hitTriggered = false;
     this.queuedCombo = false;
+    this.comboTarget = null;
     this.gliding = false;
     const clip = this.actions[spec.clip];
     this.playClip(spec.clip, 0.07, clip ? clip.getClip().duration / spec.duration : 1, true);
@@ -318,10 +321,17 @@ export class PlayerController {
     vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0x4ade80, 14, 4.5);
   }
 
+  get combatActive(): boolean {
+    return this.actionKind !== 'none' || this.dashTimer > 0 || this.cdStorm > 0;
+  }
+
   triggerBasicAttack(targetPos?: THREE.Vector3 | null): void {
     if (this.isDefeated) return;
     if (this.actionKind === 'combo1' || this.actionKind === 'combo2') {
-      if (this.actionTimer >= this.actionDuration * 0.28) this.queuedCombo = true;
+      if (this.actionTimer >= this.actionDuration * 0.28) {
+        this.queuedCombo = true;
+        this.comboTarget = targetPos?.clone() ?? null;
+      }
       return;
     }
     if (!this.canStartAction()) {
@@ -727,6 +737,7 @@ export class PlayerController {
 
       if (this.actionTimer >= this.actionDuration) {
         if (this.queuedCombo) {
+          if (this.comboTarget) this.faceToward(this.comboTarget);
           this.startComboAttack();
         } else {
           this.cancelAttack();

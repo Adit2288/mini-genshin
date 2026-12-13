@@ -1,8 +1,10 @@
 # Cronic 3.0 validation
 
-The production build passes strict TypeScript checks. The 23 tests in `npm test` cover character movement, combat timing, boss abilities and navigation. Each map has its own swimming and bridge test. The suite also checks Windhaven’s two-way cathedral route, Wisteria’s summit climb and map-specific enemy positions.
+The production build passes strict TypeScript checks. The 26 tests in `npm test` cover character movement, combat timing, boss abilities and navigation. Each map has its own swimming and bridge test. The suite also checks Windhaven’s two-way cathedral route, Wisteria’s summit climb and map-specific enemy positions.
 
-The browser smoke test opened the production build under a project subpath in Chromium with `?quality=low`, loaded all three preview images, entered each map and returned through **Maps** between runs.
+The Enkanomiya test follows the main path in both directions, checks the tower boundary and verifies finite geometry. An additional test checks that a turn between clicks changes the next strike without redirecting the current one.
+
+Chromium checks used software WebGL. The camera checks covered mouse capture, directional movement, attack heading, target release, lighting changes and the drag fallback. The test harness supplied mouse motion events to check direction.
 
 ## Character regression coverage
 
