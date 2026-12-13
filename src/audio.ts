@@ -26,22 +26,41 @@ class SoundEngine {
     return this.muted;
   }
 
-  playSlash(pitch = 1): void {
+  private noiseBuffer?: AudioBuffer;
+
+  private noise(duration: number, startHz: number, endHz: number, volume: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    if (!this.noiseBuffer) {
+      this.noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const samples = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
     const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
+    filter.frequency.setValueAtTime(startHz, now);
+    filter.frequency.exponentialRampToValueAtTime(endHz, now + duration);
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(520 * pitch, now);
-    osc.frequency.exponentialRampToValueAtTime(140 * pitch, now + 0.12);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    source.connect(filter).connect(gain).connect(ctx.destination);
+    source.start(now, Math.random() * 0.5);
+    source.stop(now + duration);
+  }
 
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.14);
+  playStep(surface: 'stone' | 'grass' | 'water'): void {
+    const pitch = 0.9 + Math.random() * 0.2;
+    if (surface === 'water') this.noise(0.23, 740 * pitch, 3200, 0.28);
+    else if (surface === 'stone') this.noise(0.085, 1500 * pitch, 340, 0.19);
+    else this.noise(0.12, 790 * pitch, 260, 0.16);
+  }
+
+  playSlash(pitch = 1): void {
+    this.noise(0.17, 950 * pitch, 3300 * pitch, 0.3);
   }
 
   playShuriken(): void {
@@ -69,7 +88,8 @@ class SoundEngine {
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = electro ? 'sawtooth' : 'square';
+    this.noise(0.095, electro ? 4300 : 2200, 460, 0.34);
+    osc.type = electro ? 'triangle' : 'sine';
     osc.frequency.setValueAtTime(electro ? 360 : 190, now);
     osc.frequency.exponentialRampToValueAtTime(electro ? 110 : 65, now + 0.09);
 

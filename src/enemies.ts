@@ -7,10 +7,20 @@ import { buildCharacterClips, buildKnightReactions, LOOPING_MOTIONS, MotionKey }
 import { Obstacle } from './world';
 type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
-import { getGroundHeight, ISLAND_RADIUS } from './world';
+import { getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
 import { sound } from './audio';
+
+const eliteMoves = {
+  charge:   { windup: 0.85, active: 0.52, speed: 13, recovery: 1.0, radius: 1.55, damage: 235 },
+  hammer:   { windup: 0.76, active: 0.26, speed: 2, recovery: 1.15, radius: 3.1, damage: 225 },
+  scythe:   { windup: 0.47, active: 0.22, speed: 4, recovery: 0.72, radius: 3.1, damage: 175 },
+  slam:     { windup: 0.9, active: 0.42, speed: 4, recovery: 1.1, radius: 4.1, damage: 265 },
+  crescent: { windup: 0.78, active: 0.2, speed: 0, recovery: 0.68, radius: 1, damage: 155 },
+  rush:     { windup: 0.68, active: 0.5, speed: 14, recovery: 0.4, radius: 1.6, damage: 145 },
+} as const;
+type EliteMove = keyof typeof eliteMoves;
 
 export type EnemyType = 'slime' | 'hammer' | 'boss';
 
@@ -40,7 +50,9 @@ export interface Enemy {
   attackCooldown: number;
   lungeDir: THREE.Vector3;
   phase2Triggered?: boolean;
-  bossAttackKind?: 'scythe' | 'leapSlam';
+  move?: EliteMove;
+  attackCount?: number;
+  lane?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
 
   telegraphRing?: THREE.Mesh;
   slimeMat?: THREE.ShaderMaterial;
@@ -125,7 +137,7 @@ export class EnemyManager {
       nearest.type === 'boss'
         ? `Defeat ${nearest.name}`
         : nearest.type === 'hammer'
-        ? 'Defeat Hammer Brute'
+        ? 'Defeat the Gate Warden'
         : 'Clear Slime Camp';
     return { label, distance: dist };
   }
@@ -148,7 +160,9 @@ export class EnemyManager {
       if (Math.abs(e.position.y - player.position.y) < 1.8) separate(e.position, player.position, e.radius + 0.4, 0.65);
       for (let j = i + 1; j < alive.length; j++) separate(e.position, alive[j].position, (e.radius + alive[j].radius) * 0.85, 0.5);
       for (const o of obstacles) separate(e.position, new THREE.Vector3(o.x, 0, o.z), e.radius * 0.7 + o.radius, 1);
-      e.position.y = getGroundHeight(e.position.x, e.position.z);
+      if (e.type === 'slime' && riverDepth(e.position.x, e.position.z) > 0.2) {
+        e.position.y = WATER_LEVEL - 0.18 + 0.09 * Math.sin(e.hopPhase);
+      } else if (e.type !== 'slime') e.position.y = getGroundHeight(e.position.x, e.position.z);
     }
   }
 
@@ -245,7 +259,7 @@ export class EnemyManager {
 
     if (this.assets.animSource && this.assets.animSource.clips.length > 0) {
       const knight = SkeletonUtils.clone(this.assets.animSource.root);
-      knight.scale.setScalar(0.64);
+      knight.scale.set(0.83, 0.71, 0.80);
       knight.traverse((child) => {
         const mesh = child as THREE.Mesh;
         if (mesh.isMesh) {
@@ -254,7 +268,11 @@ export class EnemyManager {
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           const darkMats = mats.map((m) => {
             const c = m.clone() as THREE.MeshStandardMaterial;
-            if (c.color) c.color.multiplyScalar(0.32);
+            if (c.name === 'Armor') {
+              c.color.setHex(0x526777);
+              c.metalness = 0.24;
+              c.roughness = 0.58;
+            }
             c.emissive = new THREE.Color(0x431407);
             c.emissiveIntensity = 0.25;
             return c;
@@ -263,13 +281,34 @@ export class EnemyManager {
         }
       });
 
+      // Riveted shoulder plates follow the animated shoulder bones.
+      const steel = new THREE.MeshStandardMaterial({ color: 0x677b85, roughness: 0.65, metalness: 0.2 });
+      const brass = new THREE.MeshStandardMaterial({ color: 0xbb8658, roughness: 0.6 });
+      for (const name of ['UpperArmL', 'UpperArmR']) {
+        const arm = knight.getObjectByName(name);
+        if (!arm) continue;
+        const plate = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0044, 1), steel);
+        plate.scale.set(1.12, 0.86, 1.05);
+        const band = new THREE.Mesh(new THREE.TorusGeometry(0.0038, 0.00045, 5, 12), brass);
+        plate.add(band);
+        arm.add(plate);
+      }
+      const helm = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0041, 1), steel);
+      helm.scale.set(0.99, 1.18, 1.03);
+      const brow = new THREE.Mesh(new THREE.TorusGeometry(0.00395, 0.00048, 5, 14), brass);
+      brow.rotation.x = Math.PI / 2;
+      helm.add(brow);
+      knight.getObjectByName('Head')?.add(helm);
+      const breastplate = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0062, 1), steel);
+      breastplate.scale.set(1.46, 1.16, 0.82);
+      knight.getObjectByName('Torso')?.add(breastplate);
       const handR =
         knight.getObjectByName('PalmR') ??
         knight.getObjectByName('Palm.R') ??
         knight.getObjectByName('MiddleHandR');
       if (handR && this.assets.hammerTemplate) {
         const hammer = this.assets.hammerTemplate.clone();
-        hammer.scale.setScalar(0.011);
+        hammer.scale.setScalar(0.016);
         hammer.rotation.set(Math.PI * 0.5, 0, 0);
         hammer.position.set(0, 0.002, 0);
         handR.add(hammer);
@@ -324,7 +363,7 @@ export class EnemyManager {
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'hammer',
-      name: 'Hammer Brute',
+      name: 'Gate Warden',
       homePos: new THREE.Vector3(x, gy, z),
       group,
       visualRoot,
@@ -375,8 +414,10 @@ export class EnemyManager {
       // Attach Scythe to Boss Right Hand!
       const rightHand = vrmRef.humanoid.getNormalizedBoneNode('rightHand');
       if (rightHand && this.assets.scytheTemplate) {
+        rightHand.getObjectByName('OverlordScythe')?.removeFromParent();
         const scythe = this.assets.scytheTemplate.clone();
-        scythe.rotation.set(0, 0, -Math.PI / 2);
+        scythe.name = 'OverlordScythe';
+        scythe.rotation.set(0.14, -0.16, -Math.PI / 2 + 0.12);
         scythe.position.set(-0.05, 0, 0.02);
         rightHand.add(scythe);
       }
@@ -440,7 +481,7 @@ export class EnemyManager {
       attackCooldown: 1.6,
       lungeDir: new THREE.Vector3(0, 0, 1),
       phase2Triggered: false,
-      bossAttackKind: 'scythe',
+      attackCount: 0,
       telegraphRing: teleRing,
       vrm: vrmRef,
       mixer,
@@ -532,6 +573,7 @@ export class EnemyManager {
           enemy.staggerTimer = heavy ? 0.55 : 0.24;
           enemy.state = 'stagger';
           enemy.attackCooldown = Math.max(enemy.attackCooldown, 0.55);
+          if (enemy.lane) enemy.lane.visible = false;
           if (enemy.telegraphRing) (enemy.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
           this.playEnemyClip(enemy, heavy ? 'stagger' : 'hurt', 0.04, 1, true);
         }
@@ -600,6 +642,7 @@ export class EnemyManager {
       enemy.staggerTimer = 0;
       enemy.hpBarEl.style.display = 'none';
       enemy.auraBadgeEl.style.display = 'none';
+      if (enemy.lane) enemy.lane.visible = false;
       if (enemy.telegraphRing) (enemy.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
       if (enemy.actions?.death) this.playEnemyClip(enemy, 'death', 0.06);
       else if (enemy.type === 'hammer' && enemy.mixer && this.assets.animSource) {
@@ -612,6 +655,106 @@ export class EnemyManager {
         }
       }
     }
+  }
+
+  private beginEliteMove(e: Enemy, move: EliteMove, dir: THREE.Vector3): void {
+    const spec = eliteMoves[move];
+    e.move = move;
+    e.state = 'windup';
+    e.stateTimer = spec.windup;
+    e.attackHit = false;
+    e.lungeDir.copy(dir);
+    e.group.rotation.y = Math.atan2(dir.x, dir.z);
+    const lane = move === 'rush' || move === 'charge' || move === 'crescent';
+    if (lane) {
+      if (!e.lane) {
+        const geo = new THREE.PlaneGeometry(1, 1);
+        geo.rotateX(-Math.PI / 2);
+        e.lane = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+          color: e.type === 'boss' ? 0xc096f2 : 0xe9a659, transparent: true, opacity: 0.46, depthWrite: false,
+        }));
+        e.group.add(e.lane);
+      }
+      const len = move === 'crescent' ? 10 : spec.speed * spec.active + spec.radius;
+      e.lane.scale.set(move === 'crescent' ? 1.6 : 2.4, 1, len);
+      e.lane.position.set(0, 0.11, len / 2);
+      e.lane.visible = true;
+    } else if (e.telegraphRing) {
+      e.telegraphRing.scale.setScalar(spec.radius / (e.type === 'hammer' ? 2.85 : 3.3));
+      (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.63;
+    }
+    const clip = e.type === 'hammer' ? (move === 'charge' ? 'idle' : 'jumpSlash')
+      : move === 'slam' ? 'combo3' : move === 'rush' ? 'guard' : 'combo2';
+    this.playEnemyClip(e, clip, 0.10, (e.actions?.[clip]?.getClip().duration ?? 1) / (spec.windup + spec.active + 0.4), true);
+  }
+
+  private updateElite(e: Enemy, player: PlayerController, dist: number, dir: THREE.Vector3, dt: number,
+    vfx: VfxSystem, checkProjectile: (pos: THREE.Vector3, dmg: number) => boolean): void {
+    const boss = e.type === 'boss';
+    const move = e.move;
+    if (move && (e.state === 'windup' || e.state === 'lunge')) {
+      const spec = eliteMoves[move];
+      e.stateTimer -= dt;
+      if (e.state === 'windup') {
+        if (e.stateTimer > 0) return;
+        if (e.lane) e.lane.visible = false;
+        if (e.telegraphRing) (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+        e.state = 'lunge';
+        e.stateTimer = spec.active;
+        if (move === 'charge' || move === 'rush') this.playEnemyClip(e, 'run', 0.06, 1.65, true);
+        if (move === 'crescent') {
+          vfx.spawnEnemyOrb(e.position, e.lungeDir, 0xd39aff, spec.damage, checkProjectile, true);
+          sound.playSlash(0.78);
+        }
+        return;
+      }
+      e.position.addScaledVector(e.lungeDir, spec.speed * dt);
+      if (move === 'rush' || move === 'charge') {
+        if (!e.attackHit && this.canHitPlayer(e, player, spec.radius, 0)) {
+          e.attackHit = true;
+          player.takeDamage(spec.damage, vfx, e.position);
+        }
+      }
+      if (e.stateTimer > 0) return;
+      if (move === 'hammer' || move === 'slam') {
+        vfx.spawnShockwaveRing(e.position, boss ? 0xbe80dd : 0xd3a064, spec.radius, 0.42);
+        if (this.canHitPlayer(e, player, spec.radius)) player.takeDamage(spec.damage, vfx, e.position);
+        this.onBossSlamShake?.();
+      } else if (move === 'scythe') {
+        vfx.spawnSlashArc(e.position, e.group.rotation.y, 0.2, 0xcf99ed, spec.radius, 0.22);
+        if (this.canHitPlayer(e, player, spec.radius, -0.12)) player.takeDamage(spec.damage, vfx, e.position);
+      } else if (move === 'rush' && e.phase2Triggered) {
+        this.beginEliteMove(e, 'scythe', dir);
+        return;
+      }
+      e.state = 'recover';
+      e.stateTimer = spec.recovery;
+      this.playEnemyClip(e, boss ? 'guard' : 'idle', 0.16);
+      return;
+    }
+    if (e.state === 'recover') {
+      e.stateTimer -= dt;
+      if (e.stateTimer <= 0) { e.state = 'chase'; e.attackCooldown = 0.38; }
+      return;
+    }
+    const turn = e.attackCount ?? 0;
+    const inReach = dist <= 3.0;
+    const atRange = dist >= 4 && dist < (boss ? 14 : 8);
+    if (e.attackCooldown <= 0 && (inReach || atRange)) {
+      const next = inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
+        : boss ? (e.phase2Triggered && turn % 2 === 0 ? 'rush' : 'crescent') : 'charge';
+      e.attackCount = turn + 1;
+      this.beginEliteMove(e, next, dir);
+    } else if (dist < 28 && !inReach) {
+      const oppositeBank = (player.position.z - getRiverCenterZ(player.position.x)) *
+        (e.position.z - getRiverCenterZ(e.position.x)) < 0;
+      if (oppositeBank && Math.abs(e.position.x) > 1.6) {
+        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * 6 - e.position.z).normalize();
+        e.group.rotation.y = Math.atan2(dir.x, dir.z);
+      }
+      e.position.addScaledVector(dir, (boss ? 3.6 : 2.9) * dt);
+      this.playEnemyClip(e, 'run', 0.15, 0.85);
+    } else this.playEnemyClip(e, boss ? 'guard' : 'idle', 0.18);
   }
 
   update(dt: number, player: PlayerController, camera: THREE.Camera, vfx: VfxSystem): void {
@@ -663,12 +806,14 @@ export class EnemyManager {
         e.position.addScaledVector(e.knockVelocity, dt);
         e.knockVelocity.multiplyScalar(Math.exp(-12 * dt));
       }
+      const fromX = e.position.x;
+      const fromZ = e.position.z;
       toPlayer.subVectors(player.position, e.position);
       toPlayer.y = 0;
       const dist = toPlayer.length();
       if (dist > 0.01) {
         toPlayer.divideScalar(dist);
-        if (e.state !== 'lunge') {
+        if (e.state !== 'lunge' && e.state !== 'windup') {
           e.group.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
         }
       }
@@ -750,131 +895,22 @@ export class EnemyManager {
           (e.state === 'windup' ? 0 : e.state === 'lunge' ? 0.35 : hop * 0.38);
       }
 
-      // 2. HAMMER BRUTE AI: Animated Dark Knight swinging Hammer_Double.glb!
-      else if (e.type === 'hammer') {
-        e.visualRoot.rotation.x = 0;
-        if (e.state === 'windup') {
-          e.stateTimer -= dt;
-          this.playEnemyClip(e, 'jumpSlash', 0.08, (e.actions?.jumpSlash?.getClip().duration ?? 1) / 2.1);
-          if (e.telegraphRing) {
-            (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.82;
-          }
-          if (e.stateTimer <= 0) {
-            if (e.telegraphRing) {
-              (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
-            }
-            e.state = 'lunge';
-            e.stateTimer = 0.62;
-            e.lungeDir.copy(toPlayer);
-
-          }
-        } else if (e.state === 'lunge') {
-          e.stateTimer -= dt;
-          e.position.addScaledVector(e.lungeDir, 4.5 * dt);
-          if (e.stateTimer <= 0) {
-            vfx.spawnShockwaveRing(e.position, 0xf97316, 3.4, 0.36);
-            vfx.spawnParticles(e.position.clone().add(new THREE.Vector3(0, 0.3, 0)), 0xfbbf24, 14, 6.5);
-            if (this.canHitPlayer(e, player, 3.3)) {
-              player.takeDamage(215, vfx, e.position);
-            }
-            this.onBossSlamShake?.();
-            e.state = 'recover';
-            e.stateTimer = 0.83;
-            e.attackCooldown = 2.3;
-          }
-        } else if (e.state === 'recover') {
-          e.stateTimer -= dt;
-          if (e.stateTimer <= 0) { e.state = 'chase'; this.playEnemyClip(e, 'idle', 0.12); }
-        } else {
-          if (dist < 22 && dist > 2.4) {
-            e.position.addScaledVector(toPlayer, 3.2 * dt);
-            this.playEnemyClip(e, 'run', 0.14, 0.85);
-          } else {
-            this.playEnemyClip(e, 'idle', 0.16, 1.0);
-            if (dist <= 2.9 && e.attackCooldown <= 0) {
-              e.state = 'windup';
-              e.stateTimer = 0.65;
-            }
-          }
-        }
-        e.position.y = getGroundHeight(e.position.x, e.position.z);
-        if (e.mixer) e.mixer.update(dt);
-      }
-
-      // 3. MAIN VILLAIN BOSS (Darkness Shibu / Remnant Overlord): Real Animations + Scythe + Phase 2!
       else {
-        if (!e.phase2Triggered && e.hp < e.maxHp * 0.55) {
+        if (e.type === 'boss' && !e.phase2Triggered && e.hp <= e.maxHp * 0.5) {
           e.phase2Triggered = true;
-          vfx.spawnShockwaveRing(e.position, 0xd946ef, 6.5, 0.5);
-          vfx.spawnDamagePopup(e.position, 'ABYSSAL AWAKENING!', 'reaction');
-          // Summon 2 Hydro Slimes + fire 3 Void Orbs!
-          this.spawnSlime(e.position.x - 3.2, e.position.z + 2.0);
-          this.spawnSlime(e.position.x + 3.2, e.position.z + 2.0);
-          for (const ang of [-0.35, 0, 0.35]) {
-            const dir = toPlayer.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
-            vfx.spawnEnemyOrb(e.position, dir, 0xd946ef, 130, checkOrbHitPlayer);
-          }
+          vfx.spawnShockwaveRing(e.position, 0xb36df3, 5, 0.55);
+          vfx.spawnDamagePopup(e.position, 'ABYSSAL AWAKENING', 'reaction');
+          this.spawnSlime(e.position.x - 3, e.position.z + 2);
+          this.spawnSlime(e.position.x + 3, e.position.z + 2);
         }
-
-        if (e.state === 'windup') {
-          e.stateTimer -= dt;
-          const key = e.bossAttackKind === 'leapSlam' ? 'combo3' : 'combo1';
-          this.playEnemyClip(e, key, 0.08, (e.actions?.[key]?.getClip().duration ?? 1) / (key === 'combo3' ? 2.71 : 1.88));
-          if (e.telegraphRing) {
-            (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.85;
-          }
-          if (e.stateTimer <= 0) {
-            if (e.telegraphRing) {
-              (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
-            }
-            e.state = 'lunge';
-            e.stateTimer = e.bossAttackKind === 'leapSlam' ? 0.56 : 0.26;
-            e.lungeDir.copy(toPlayer);
-
-          }
-        } else if (e.state === 'lunge') {
-          e.stateTimer -= dt;
-          e.position.addScaledVector(e.lungeDir, 7.5 * dt);
-          if (e.stateTimer <= 0) {
-            if (e.bossAttackKind === 'leapSlam') {
-              vfx.spawnShockwaveRing(e.position, 0xf43f5e, 4.4, 0.42);
-              vfx.spawnParticles(e.position, 0xe879f9, 18, 7);
-              if (this.canHitPlayer(e, player, 4.2)) player.takeDamage(265, vfx, e.position);
-              this.onBossSlamShake?.();
-            } else {
-              vfx.spawnSlashArc(e.position, e.group.rotation.y, 0.1, 0xf43f5e, 3.3, 0.26);
-              if (this.canHitPlayer(e, player, 3.4, 0.05)) player.takeDamage(190, vfx, e.position);
-            }
-            e.state = 'recover';
-            e.stateTimer = e.bossAttackKind === 'leapSlam' ? 1.3 : 1.07;
-            e.attackCooldown = 2.0;
-          }
-        } else if (e.state === 'recover') {
-          e.stateTimer -= dt;
-          if (e.stateTimer <= 0) { e.state = 'chase'; this.playEnemyClip(e, 'idle', 0.12); }
-        } else {
-          if (dist < 28 && dist > 2.6) {
-            e.position.addScaledVector(toPlayer, 3.6 * dt);
-            this.playEnemyClip(e, 'run', 0.15, 0.9);
-            if (e.phase2Triggered && dist > 6.5 && e.attackCooldown <= 0) {
-              e.attackCooldown = 3.2;
-              vfx.spawnEnemyOrb(e.position, toPlayer, 0xd946ef, 125, checkOrbHitPlayer);
-            }
-          } else if (dist <= 3.0 && e.attackCooldown <= 0) {
-            e.state = 'windup';
-            e.bossAttackKind = Math.random() < 0.45 ? 'leapSlam' : 'scythe';
-            e.stateTimer = e.bossAttackKind === 'leapSlam' ? 0.85 : 0.55;
-            this.playEnemyClip(e, 'idle', 0.12, 1.0);
-          } else {
-            this.playEnemyClip(e, 'idle', 0.18, 1.0);
-          }
+        this.updateElite(e, player, dist, toPlayer, dt, vfx, checkOrbHitPlayer);
+        if (riverDepth(e.position.x, e.position.z) > 0.8) {
+          e.position.x = fromX;
+          e.position.z = fromZ;
         }
-
         e.position.y = getGroundHeight(e.position.x, e.position.z);
-        if (e.mixer && e.vrm) {
-          e.mixer.update(dt);
-          e.vrm.update(dt);
-        }
+        e.mixer?.update(dt);
+        e.vrm?.update(dt);
       }
 
       const r = Math.hypot(e.position.x, e.position.z);

@@ -269,6 +269,18 @@ export class VfxSystem {
     this.rings.push({ mesh, mat, age: 0, maxAge: duration, maxRadius });
   }
 
+  spawnWaterRipple(point: THREE.Vector3, splash: boolean): void {
+    const geo = new THREE.RingGeometry(0.92, 1, 24);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xc2e7d9, transparent: true, opacity: 0.4, depthWrite: false });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(point);
+    mesh.position.y += 0.055;
+    this.scene.add(mesh);
+    this.rings.push({ mesh, mat, age: 0, maxAge: 0.65, maxRadius: splash ? 0.94 : 0.61 });
+    if (splash) this.spawnParticles(point, 0xb6ded8, 5, 1.8);
+  }
+
   spawnLightning(from: THREE.Vector3, to: THREE.Vector3, color = 0xc084fc): void {
     const segments = 6;
     const pts: THREE.Vector3[] = [];
@@ -319,14 +331,16 @@ export class VfxSystem {
     dir: THREE.Vector3,
     color: number,
     damage: number,
-    onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean
+    onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean,
+    crescent = false
   ): void {
     const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.24, 10, 10),
+      crescent ? new THREE.TorusGeometry(0.64, 0.086, 5, 18, Math.PI * 1.25) : new THREE.SphereGeometry(0.24, 10, 10),
       new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.55) })
     );
     mesh.position.copy(origin);
     mesh.position.y += 0.9;
+    if (crescent) mesh.rotation.set(Math.PI / 2.8, 0, Math.atan2(dir.x, dir.z));
     this.scene.add(mesh);
     this.enemyOrbs.push({
       mesh,

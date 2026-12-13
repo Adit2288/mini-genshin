@@ -85,7 +85,7 @@ function makeSakuraVariant(treeObj: THREE.Object3D, tintHex: number): THREE.Obje
       const matName = (m?.name || '').toLowerCase();
       if (matName.includes('green') || matName.includes('leaf') || matName.includes('foliage')) {
         const next = m.clone() as THREE.MeshStandardMaterial;
-        next.color.setHex(tintHex);
+        next.color.setHex(tintHex).multiplyScalar(matName.includes('dark') ? 0.70 : 1);
         next.emissive = new THREE.Color(tintHex);
         next.emissiveIntensity = 0.08;
         return next;
@@ -242,8 +242,25 @@ export async function loadAllGameAssets(): Promise<LoadedGameAssets> {
 
   const regularMonsterTemplate = regularRaw ? normalizeObject(regularRaw, 2.1, true) : null;
 
+  // Keep organic surfaces matte. Shared materials keep the instanced vegetation inexpensive.
+  const colors: Record<string, number> = { Green: 0x83ac73, DarkGreen: 0x567f62,
+    Wood: 0x80624e, Rock: 0x899497, RockLight: 0xadb6ac };
+  for (const asset of [tree1, tree3, tree4, birch2, bush1, bush2, bushBerries, grass1,
+    grassShort, flowers1, plant3, rock1, rock4, rockMoss1, rockMoss3, rockMoss5, stoneWall, col1, colBroken1, colBroken2]) {
+    asset?.traverse(node => {
+      if (!(node instanceof THREE.Mesh)) return;
+      for (const mat of Array.isArray(node.material) ? node.material : [node.material]) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        const key = mat.name.split('.')[0];
+        if (colors[key]) mat.color.setHex(colors[key]);
+        mat.metalness = 0;
+        mat.roughness = 0.94;
+      }
+    });
+  }
+
   const greenRaw = [tree1, tree3, birch2].filter((x): x is THREE.Object3D => x !== null);
-  const trees = greenRaw.map((t) => normalizeObject(t, 6.8, true));
+  const trees = greenRaw.map((t) => normalizeObject(t.clone(true), 6.8, true));
 
   const sakuraRaw = [tree4, tree1, tree3].filter((x): x is THREE.Object3D => x !== null);
   const sakuraTints = [0xf9a8d4, 0xfbcfe8, 0xf472b6];

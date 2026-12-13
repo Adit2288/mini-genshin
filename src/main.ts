@@ -387,7 +387,7 @@ async function initGame(): Promise<void> {
     const boss = enemyMgr.enemies.find((e) => e.type === 'boss');
     if (boss && boss.position.distanceTo(player.position) < 38) {
       bossBarEl.classList.remove('hidden');
-      bossNameEl.textContent = boss.name;
+      bossNameEl.textContent = boss.phase2Triggered ? boss.name + ' · Awakened' : boss.name;
       const pct = Math.max(0, Math.round((boss.hp / boss.maxHp) * 100));
       bossFillEl.style.width = `${pct}%`;
       bossPctEl.textContent = `${pct}%`;

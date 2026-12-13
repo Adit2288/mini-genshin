@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { LeafSprays } from './foliage';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { WorldAssetPack } from './assets';
 import {
   createToonMaterial,
@@ -10,6 +12,7 @@ import {
 } from './toon';
 
 export const ISLAND_RADIUS = 56;
+export const WATER_LEVEL = -0.45;
 
 export type TimePhase = 'Day' | 'Afternoon' | 'Night';
 
@@ -47,10 +50,10 @@ export function getTrailCenterX(z: number): number {
 /**
  * Checks if (x, z) is on the arched stone bridge crossing the river at X in [-2.4, 2.4].
  */
-function getBridgeDeckHeight(x: number, z: number): number | null {
-  if (Math.abs(x) > 2.4) return null;
-  const riverZ = getRiverCenterZ(x);
-  const spanHalf = getRiverHalfWidth(x) + 1.8;
+export function getBridgeDeckHeight(x: number, z: number): number | null {
+  if (Math.abs(x) > 2.35) return null;
+  const riverZ = getRiverCenterZ(0);
+  const spanHalf = getRiverHalfWidth(0) + 1.8;
   const dz = z - riverZ;
   if (Math.abs(dz) > spanHalf) return null;
   const t = dz / spanHalf;
@@ -68,12 +71,6 @@ export function getTerrainOnlyHeight(x: number, z: number): number {
   const halfW = getRiverHalfWidth(x);
   const distToRiver = Math.abs(z - riverZ);
 
-  let riverCarve = 0;
-  if (distToRiver < halfW + 2.0) {
-    const k = Math.max(0, 1 - distToRiver / (halfW + 2.0));
-    riverCarve = Math.pow(k, 1.4) * 1.65;
-  }
-
   // Gentle overlook hill at south (+Z) & elevated ruins terrace at north (-Z)
   const spawnHill = Math.max(0, (z - 12) * 0.12);
   const ruinTerrace = Math.max(0, (-z - 10) * 0.08);
@@ -85,13 +82,27 @@ export function getTerrainOnlyHeight(x: number, z: number): number {
   const inArena = Math.max(0, 1 - Math.hypot(x, z + 20) / 13);
   const leveled = THREE.MathUtils.lerp(rolling + spawnHill + ruinTerrace, 1.05, inArena * 0.72);
 
-  return leveled - edgeDip - riverCarve;
+  const bank = distToRiver / halfW;
+  const bed = WATER_LEVEL - 1.65 + 1.65 * THREE.MathUtils.smoothstep(bank, 0.08, 1);
+  const land = leveled - edgeDip;
+  const terrain = THREE.MathUtils.lerp(bed, Math.max(WATER_LEVEL + 0.18, land),
+    THREE.MathUtils.smoothstep(bank, 0.98, 1.35)) +
+    Math.min(0, land - WATER_LEVEL - 0.18) * THREE.MathUtils.smoothstep(bank, 1.35, 1.9);
+  const distanceToAbutment = Math.abs(Math.abs(z - getRiverCenterZ(0)) - getRiverHalfWidth(0) - 1.8);
+  const ramp = (1 - THREE.MathUtils.smoothstep(distanceToAbutment, 0, 1.6)) *
+    (1 - THREE.MathUtils.smoothstep(Math.abs(x), 2.3, 3.2));
+  return THREE.MathUtils.lerp(terrain, 0.44, ramp);
 }
 
 export function getGroundHeight(x: number, z: number): number {
   const bridgeH = getBridgeDeckHeight(x, z);
   if (bridgeH !== null) return bridgeH;
   return getTerrainOnlyHeight(x, z);
+}
+
+export function riverDepth(x: number, z: number): number {
+  if (getBridgeDeckHeight(x, z) !== null || Math.abs(z - getRiverCenterZ(x)) > getRiverHalfWidth(x)) return 0;
+  return Math.max(0, WATER_LEVEL - getTerrainOnlyHeight(x, z));
 }
 
 function seededRandom(seed: number): () => number {
@@ -114,13 +125,13 @@ function scatterInstancedModel(
 ): void {
   if (transforms.length === 0) return;
   template.updateMatrixWorld(true);
-  const meshParts: { geo: THREE.BufferGeometry; mat: THREE.Material; localMat: THREE.Matrix4 }[] = [];
+  const meshParts: { geo: THREE.BufferGeometry; mat: THREE.Material | THREE.Material[]; localMat: THREE.Matrix4 }[] = [];
   template.traverse((child) => {
     const m = child as THREE.Mesh;
     if (m.isMesh) {
       meshParts.push({
         geo: m.geometry,
-        mat: Array.isArray(m.material) ? m.material[0] : m.material,
+        mat: m.material,
         localMat: m.matrixWorld.clone(),
       });
     }
@@ -151,6 +162,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   const rand = seededRandom(303);
   const obstacles: Obstacle[] = [];
 
+  const leafSprays = new LeafSprays(seededRandom(911));
+  const identity = new THREE.Matrix4();
   const grassTex = getGrassTexture();
   grassTex.repeat.set(12, 12);
   const stoneTex = getStoneTexture();
@@ -235,44 +248,43 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   scene.add(sunLight);
 
   // 3. Large Rolling Terrain Mesh with Vertex Splatting (Grass + Dirt Trail + Sandy Riverbank)
-  const topGeo = new THREE.CylinderGeometry(ISLAND_RADIUS, ISLAND_RADIUS * 0.93, 4.2, 96, 28);
+  const topGeo = new THREE.PlaneGeometry(2, 2, 128, 128);
+  topGeo.rotateX(-Math.PI / 2);
   const posAttr = topGeo.attributes.position;
   const colorArr = new Float32Array(posAttr.count * 3);
 
-  const cGrass = new THREE.Color(0xffffff);
+  const cGrass = new THREE.Color(0x90ad79);
   const cDirt = new THREE.Color(0xc29b6b);
   const cSand = new THREE.Color(0xd1bc92);
   const cStone = new THREE.Color(0x9ca3af);
   const cTmp = new THREE.Color();
 
   for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vy = posAttr.getY(i);
-    const vz = posAttr.getZ(i);
-    if (vy > 0) {
-      const gh = getTerrainOnlyHeight(vx, vz);
-      posAttr.setY(i, gh);
+    const u = posAttr.getX(i);
+    const v = posAttr.getZ(i);
+    const vx = u * ISLAND_RADIUS * Math.sqrt(1 - v * v / 2);
+    const vz = v * ISLAND_RADIUS * Math.sqrt(1 - u * u / 2);
+    posAttr.setX(i, vx);
+    posAttr.setZ(i, vz);
+    const gh = getTerrainOnlyHeight(vx, vz);
+    posAttr.setY(i, gh);
 
-      const riverDist = Math.abs(vz - getRiverCenterZ(vx));
-      const halfW = getRiverHalfWidth(vx);
-      const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - halfW * 0.4) / 2.8));
+    const riverDist = Math.abs(vz - getRiverCenterZ(vx));
+    const halfW = getRiverHalfWidth(vx);
+    const bankMix = Math.max(0, Math.min(1, 1 - (riverDist - halfW * 0.4) / 2.8));
 
-      const trailDist = Math.abs(vx - getTrailCenterX(vz));
-      const trailMix =
-        vz > -22 && vz < 29 && riverDist > halfW + 1.1
-          ? Math.max(0, 1 - trailDist / 2.6)
-          : 0;
+    const trailDist = Math.abs(vx - getTrailCenterX(vz));
+    const trailMix =
+      vz > -22 && vz < 29 && riverDist > halfW + 1.1
+        ? Math.max(0, 1 - trailDist / 2.6)
+        : 0;
 
-      const ruinFloorMix = Math.max(0, 1 - Math.hypot(vx, vz + 20) / 9.5);
+    const ruinFloorMix = Math.max(0, 1 - Math.hypot(vx, vz + 20) / 9.5);
 
-      cTmp.copy(cGrass);
-      cTmp.lerp(cDirt, trailMix * 0.85);
-      cTmp.lerp(cSand, bankMix);
-      cTmp.lerp(cStone, ruinFloorMix * 0.72);
-    } else {
-      posAttr.setY(i, -4.2 + Math.sin(vx * 0.25 + vz * 0.25) * 0.6);
-      cTmp.setHex(0x64748b);
-    }
+    cTmp.copy(cGrass);
+    cTmp.lerp(cDirt, trailMix * 0.85);
+    cTmp.lerp(cSand, bankMix);
+    cTmp.lerp(cStone, ruinFloorMix * 0.72);
     colorArr[i * 3] = cTmp.r;
     colorArr[i * 3 + 1] = cTmp.g;
     colorArr[i * 3 + 2] = cTmp.b;
@@ -291,6 +303,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   // Rocky Underside
   const rockMat = createToonMaterial(0x525b68, { map: stoneTex });
+  const cliff = new THREE.CylinderGeometry(ISLAND_RADIUS, ISLAND_RADIUS * 0.91, 1, 192, 1, true);
+  const rim = cliff.attributes.position;
+  for (let i = 0; i < rim.count; i++) {
+    rim.setY(i, rim.getY(i) > 0 ? getTerrainOnlyHeight(rim.getX(i), rim.getZ(i)) - 0.03 : -4.1);
+  }
+  cliff.computeVertexNormals();
+  scene.add(new THREE.Mesh(cliff, rockMat));
   const underGeo = new THREE.ConeGeometry(ISLAND_RADIUS * 0.91, 28, 22);
   const underAttr = underGeo.attributes.position;
   for (let i = 0; i < underAttr.count; i++) {
@@ -312,7 +331,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   for (let i = 0; i < rPos.count; i++) {
     const rx = rPos.getX(i);
     const uZ = rPos.getZ(i);
-    const halfW = getRiverHalfWidth(rx) + 1.1;
+    const halfW = getRiverHalfWidth(rx);
     rPos.setZ(i, getRiverCenterZ(rx) + uZ * halfW * 2);
     const rDist = Math.hypot(rx, rPos.getZ(i));
     if (rDist > ISLAND_RADIUS - 0.6) {
@@ -325,12 +344,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
   const riverUniforms = {
     uTime: { value: 0 },
-    uShallowColor: { value: new THREE.Color(0x38bdf8) },
-    uDeepColor: { value: new THREE.Color(0x0284c7) },
+    uShallowColor: { value: new THREE.Color(0x80b9ab) },
+    uDeepColor: { value: new THREE.Color(0x286a78) },
     uFoamColor: { value: new THREE.Color(0xe0f2fe) },
   };
   const riverMat = new THREE.ShaderMaterial({
     transparent: true,
+    depthWrite: false,
     uniforms: riverUniforms,
     vertexShader: `
       uniform float uTime;
@@ -360,14 +380,16 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
         vec3 base = mix(uDeepColor, uShallowColor, smoothstep(0.15, 0.85, edge));
         float sparkle = smoothstep(0.75, 0.96, ripple);
         float bankFoam = smoothstep(0.72, 0.95, edge + ripple * 0.08);
-        vec3 col = mix(base, uFoamColor, clamp(sparkle * 0.52 + bankFoam * 0.72, 0.0, 1.0));
-        float alpha = mix(0.84, 0.25, smoothstep(0.82, 1.0, edge));
+        vec3 col = mix(base, uFoamColor, clamp(sparkle * 0.09 + bankFoam * 0.24, 0.0, 1.0));
+        float alpha = mix(0.81, 0.18, smoothstep(0.82, 1.0, edge));
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
   const riverMesh = new THREE.Mesh(riverGeo, riverMat);
-  riverMesh.position.y = -0.45;
+  riverMesh.position.y = WATER_LEVEL;
   scene.add(riverMesh);
 
   // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
@@ -458,18 +480,31 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     addTorch(5.2, getGroundHeight(5.2, -13.5), -13.5);
   }
 
-  if (pack.walls.length > 0) {
-    const wallSpots = [
-      { x: -8.0, z: -28.0, rot: 0.35 },
-      { x: 8.0, z: -28.0, rot: -0.35 },
-    ];
-    for (const ws of wallSpots) {
-      const wObj = pack.walls[0].clone();
-      wObj.position.set(ws.x, getTerrainOnlyHeight(ws.x, ws.z) - 0.15, ws.z);
-      wObj.rotation.y = ws.rot;
-      scene.add(wObj);
+  // Broken courses of dressed stone around the courtyard. The gaps are wide enough to dodge through.
+  const blocks: THREE.Matrix4[] = [];
+  const tones: THREE.Color[] = [];
+  for (const [cx, cz, yaw] of [[-8, -27, 0.3], [8, -27, -0.3], [-12, -19, 1.25]]) {
+    for (let col = 0; col < 6; col++) {
+      const rows = [2, 3, 4, 4, 3, 1][col];
+      for (let row = 0; row < rows; row++) {
+        const along = (col - 2.5 + (row % 2) * 0.38) * 0.94;
+        const x = cx + Math.cos(yaw) * along, z = cz - Math.sin(yaw) * along;
+        const block = new THREE.Object3D();
+        block.position.set(x, getTerrainOnlyHeight(x, z) + row * 0.46 + 0.14, z);
+        block.rotation.set(0, yaw + (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.05);
+        block.scale.set(0.92, 0.48, 0.72 + 0.1 * rand());
+        block.updateMatrix();
+        blocks.push(block.matrix);
+        tones.push(new THREE.Color(row === rows - 1 ? 0x9eac93 : 0x949d9e).multiplyScalar(0.78 + rand() * 0.24));
+        if (row === 0) obstacles.push({ x, z, radius: 0.53 });
+      }
     }
   }
+  const masonry = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 1, 0.07),
+    new THREE.MeshLambertMaterial({ map: stoneTex }), blocks.length);
+  blocks.forEach((matrix, i) => { masonry.setMatrixAt(i, matrix); masonry.setColorAt(i, tones[i]); });
+  masonry.castShadow = masonry.receiveShadow = true;
+  scene.add(masonry);
 
   // 7. Real Sculpted Cherry Blossom Trees & Lush Woodland Trees
   const sakuraLocations = [
@@ -489,6 +524,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       tree.rotation.y = rand() * Math.PI * 2;
       tree.scale.setScalar(loc.s);
       scene.add(tree);
+      leafSprays.collect(tree, identity, true, 4);
       obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
     }
   }
@@ -509,6 +545,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     tree.rotation.y = rand() * Math.PI * 2;
     tree.scale.setScalar(sc);
     scene.add(tree);
+    leafSprays.collect(tree, identity, false, 2);
     obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
   }
 
@@ -546,6 +583,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
 
     for (let i = 0; i < pack.rocks.length; i++) {
       scatterInstancedModel(scene, pack.rocks[i], rockTransforms[i], true);
+      const size = new THREE.Box3().setFromObject(pack.rocks[i]).getSize(new THREE.Vector3());
+      for (const rock of rockTransforms[i]) {
+        obstacles.push({ x: rock.pos.x, z: rock.pos.z, radius: Math.min(size.x, size.z) * rock.scale * 0.42 });
+      }
     }
   }
 
@@ -568,8 +609,18 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     }
     for (let i = 0; i < pack.bushes.length; i++) {
       scatterInstancedModel(scene, pack.bushes[i], bushTransforms[i], true);
+      const transform = new THREE.Object3D();
+      for (const bush of bushTransforms[i]) {
+        transform.position.copy(bush.pos);
+        transform.rotation.y = bush.rotY;
+        transform.scale.setScalar(bush.scale);
+        transform.updateMatrix();
+        leafSprays.collect(pack.bushes[i], transform.matrix, false, 8);
+      }
     }
   }
+
+  leafSprays.addTo(scene);
 
   if (pack.grassTufts.length > 0) {
     const grassTransforms = pack.grassTufts.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
@@ -584,7 +635,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
       grassTransforms[i % pack.grassTufts.length].push({
         pos: new THREE.Vector3(gx, getTerrainOnlyHeight(gx, gz) - 0.08, gz),
         rotY: rand() * Math.PI * 2,
-        scale: 0.75 + rand() * 0.75,
+        scale: 0.42 + rand() * 0.48,
       });
     }
     for (let i = 0; i < pack.grassTufts.length; i++) {
@@ -647,7 +698,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
   }
 
   // 11. Falling Cherry Blossom Petals + Night Fireflies
-  const petalCount = 240;
+  const petalCount = 80;
   const petalTex = getPetalTexture();
   const petals: { sprite: THREE.Sprite; speedY: number; phase: number; drift: number }[] = [];
   for (let i = 0; i < petalCount; i++) {
@@ -661,7 +712,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     const a = rand() * Math.PI * 2;
     const r = rand() * (ISLAND_RADIUS - 4);
     sp.position.set(Math.cos(a) * r, 1 + rand() * 16, Math.sin(a) * r);
-    const sc = 0.2 + rand() * 0.2;
+    const sc = 0.07 + rand() * 0.09;
     sp.scale.set(sc, sc, 1);
     scene.add(sp);
     petals.push({
@@ -715,8 +766,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     hemiGnd: new THREE.Color(0x4d7c3f),
     hemiInt: 1.0,
     cloud: new THREE.Color(0xffffff),
-    waterShallow: new THREE.Color(0x38bdf8),
-    waterDeep: new THREE.Color(0x0284c7),
+    waterShallow: new THREE.Color(0x83bcad),
+    waterDeep: new THREE.Color(0x40858b),
     stars: 0,
     lantern: 0,
   };
@@ -732,8 +783,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     hemiGnd: new THREE.Color(0x574c3a),
     hemiInt: 0.85,
     cloud: new THREE.Color(0xffe4c4),
-    waterShallow: new THREE.Color(0xf59e0b),
-    waterDeep: new THREE.Color(0x0369a1),
+    waterShallow: new THREE.Color(0xa5b39a),
+    waterDeep: new THREE.Color(0x496c78),
     stars: 0.18,
     lantern: 0.9,
   };
@@ -749,7 +800,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack): WorldHandl
     hemiGnd: new THREE.Color(0x0f172a),
     hemiInt: 0.52,
     cloud: new THREE.Color(0x334155),
-    waterShallow: new THREE.Color(0x1d4ed8),
+    waterShallow: new THREE.Color(0x526f83),
     waterDeep: new THREE.Color(0x0f172a),
     stars: 1.0,
     lantern: 2.5,
