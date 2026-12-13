@@ -11,6 +11,7 @@ import { getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIU
 import { ActiveHitEvent, PlayerController } from './player';
 import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
 import { sound } from './audio';
+import { Costume, dressVillain, VILLAINS, VillainDef, villainForWave, VillainId } from './villains';
 
 const eliteMoves = {
   charge:   { windup: 0.85, active: 0.52, speed: 13, recovery: 1.0, radius: 1.55, damage: 235 },
@@ -19,7 +20,14 @@ const eliteMoves = {
   slam:     { windup: 0.9, active: 0.42, speed: 4, recovery: 1.1, radius: 4.1, damage: 265 },
   crescent: { windup: 0.78, active: 0.2, speed: 0, recovery: 0.68, radius: 1, damage: 155 },
   rush:     { windup: 0.68, active: 0.5, speed: 14, recovery: 0.4, radius: 1.6, damage: 145 },
+  // Villain signatures
+  eruption: { windup: 0.7, active: 0.25, speed: 0, recovery: 1.0, radius: 2.1, damage: 190 },
+  volley:   { windup: 0.85, active: 0.2, speed: 0, recovery: 0.85, radius: 1, damage: 125 },
+  blink:    { windup: 0.6, active: 0.05, speed: 0, recovery: 0.4, radius: 2.4, damage: 0 },
 } as const;
+/** Angles of the projectiles in a volley, in radians. */
+const VOLLEY = [-0.5, -0.25, 0, 0.25, 0.5];
+const ERUPTION_FUSE = 1.0;
 type EliteMove = keyof typeof eliteMoves;
 
 export type EnemyType = 'slime' | 'hammer' | 'boss';
@@ -53,6 +61,10 @@ export interface Enemy {
   move?: EliteMove;
   attackCount?: number;
   lane?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  /** One warning lane per volley projectile. */
+  fan?: THREE.Group;
+  villain?: VillainDef;
+  costume?: Costume;
 
   telegraphRing?: THREE.Mesh;
   slimeMat?: THREE.ShaderMaterial;
@@ -65,6 +77,14 @@ export interface Enemy {
   hpFillEl: HTMLDivElement;
   auraBadgeEl: HTMLDivElement;
   dead: boolean;
+}
+
+/** Marked ground that erupts when its fuse runs out. */
+interface Hazard {
+  owner: Enemy;
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  rim: THREE.Mesh;
+  fuse: number;
 }
 
 export class EnemyManager {
@@ -82,19 +102,23 @@ export class EnemyManager {
   private animTime = 0;
   private onWaveCleared?: (clearedWave: number) => void;
   private onBossSlamShake?: () => void;
+  private hazards: Hazard[] = [];
+  private firstVillain?: VillainId;
 
   constructor(
     scene: THREE.Scene,
     uiLayer: HTMLElement,
     assets: LoadedGameAssets,
     onWaveCleared?: (clearedWave: number) => void,
-    onBossSlamShake?: () => void
+    onBossSlamShake?: () => void,
+    firstVillain?: VillainId
   ) {
     this.scene = scene;
     this.uiLayer = uiLayer;
     this.assets = assets;
     this.onWaveCleared = onWaveCleared;
     this.onBossSlamShake = onBossSlamShake;
+    this.firstVillain = firstVillain;
     this.spawnWave(1);
   }
 
@@ -392,6 +416,9 @@ export class EnemyManager {
   }
 
   spawnUltimateBoss(x: number, z: number, wave: number): void {
+    const villainId = villainForWave(wave, this.firstVillain);
+    const villain = VILLAINS[villainId];
+    let costume: Costume | undefined;
     const group = new THREE.Group();
     const gy = getGroundHeight(x, z);
     group.position.set(x, gy, z);
@@ -405,16 +432,16 @@ export class EnemyManager {
 
     if (this.assets.ultimateMonsterVrm) {
       vrmRef = this.assets.ultimateMonsterVrm;
-      vrmRef.scene.scale.setScalar(1.25);
       if (vrmRef.humanoid.normalizedHumanBonesRoot.parent !== vrmRef.scene) {
         vrmRef.scene.add(vrmRef.humanoid.normalizedHumanBonesRoot);
       }
       visualRoot.add(vrmRef.scene);
+      costume = dressVillain(vrmRef, villainId);
 
       // Attach Scythe to Boss Right Hand!
       const rightHand = vrmRef.humanoid.getNormalizedBoneNode('rightHand');
-      if (rightHand && this.assets.scytheTemplate) {
-        rightHand.getObjectByName('OverlordScythe')?.removeFromParent();
+      rightHand?.getObjectByName('OverlordScythe')?.removeFromParent();
+      if (rightHand && villainId === 'overlord' && this.assets.scytheTemplate) {
         const scythe = this.assets.scytheTemplate.clone();
         scythe.name = 'OverlordScythe';
         scythe.rotation.set(0.14, -0.16, -Math.PI / 2 + 0.12);
@@ -445,7 +472,7 @@ export class EnemyManager {
     const auraRing = new THREE.Mesh(
       new THREE.RingGeometry(1.2, 1.45, 32),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(1.6, 0.35, 1.4),
+        color: villain.fx === null ? new THREE.Color(1.6, 0.35, 1.4) : new THREE.Color(villain.fx).multiplyScalar(1.5),
         transparent: true,
         opacity: 0.72,
         blending: THREE.AdditiveBlending,
@@ -457,15 +484,17 @@ export class EnemyManager {
     auraRing.position.y = 0.06;
     group.add(auraRing);
 
-    const teleRing = this.createTelegraphRing(2.8, 3.3, 0xf43f5e);
+    const teleRing = this.createTelegraphRing(2.8, 3.3, villain.fx ?? 0xf43f5e);
     group.add(teleRing);
     this.scene.add(group);
 
-    const hpScaled = 2800 + (wave - 1) * 550;
+    const hpScaled = villain.hp + (wave - 1) * 550;
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'boss',
-      name: 'REMNANT OVERLORD',
+      name: villain.name,
+      villain,
+      costume,
       homePos: new THREE.Vector3(x, gy, z),
       group,
       visualRoot,
@@ -573,8 +602,7 @@ export class EnemyManager {
           enemy.staggerTimer = heavy ? 0.55 : 0.24;
           enemy.state = 'stagger';
           enemy.attackCooldown = Math.max(enemy.attackCooldown, 0.55);
-          if (enemy.lane) enemy.lane.visible = false;
-          if (enemy.telegraphRing) (enemy.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+          this.hideTelegraphs(enemy);
           this.playEnemyClip(enemy, heavy ? 'stagger' : 'hurt', 0.04, 1, true);
         }
       }
@@ -642,8 +670,8 @@ export class EnemyManager {
       enemy.staggerTimer = 0;
       enemy.hpBarEl.style.display = 'none';
       enemy.auraBadgeEl.style.display = 'none';
-      if (enemy.lane) enemy.lane.visible = false;
-      if (enemy.telegraphRing) (enemy.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+      this.hideTelegraphs(enemy);
+      this.clearHazards(enemy);
       if (enemy.actions?.death) this.playEnemyClip(enemy, 'death', 0.06);
       else if (enemy.type === 'hammer' && enemy.mixer && this.assets.animSource) {
         const death = this.assets.animSource.clips.find(c => c.name.endsWith('|Death'));
@@ -655,6 +683,97 @@ export class EnemyManager {
         }
       }
     }
+  }
+
+  private hideTelegraphs(e: Enemy): void {
+    if (e.lane) e.lane.visible = false;
+    if (e.fan) e.fan.visible = false;
+    if (e.telegraphRing) (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+  }
+
+  /** Mark the player's position, plus two spots that punish running in a straight line. */
+  private spawnEruption(e: Enemy, player: PlayerController): void {
+    const spread = Math.random() * Math.PI * 2;
+    const spots = e.phase2Triggered ? 5 : 3;
+    for (let i = 0; i < spots; i++) {
+      const a = spread + (i / (spots - 1)) * Math.PI * 2;
+      const r = i === 0 ? 0 : 3.4;
+      const x = player.position.x + Math.cos(a) * r;
+      const z = player.position.z + Math.sin(a) * r;
+      const color = new THREE.Color(e.villain?.fx ?? 0xf43f5e);
+      const mesh = new THREE.Mesh(
+        new THREE.RingGeometry(0.01, eliteMoves.eruption.radius, 32, 5).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, depthWrite: false })
+      );
+      mesh.position.set(x, getGroundHeight(x, z), z);
+      this.drapeOnGround(mesh, 0.1);
+      const rim = this.createTelegraphRing(eliteMoves.eruption.radius - 0.12, eliteMoves.eruption.radius, color.getHex());
+      (rim.material as THREE.MeshBasicMaterial).opacity = 0.9;
+      rim.position.copy(mesh.position);
+      this.drapeOnGround(rim, 0.14);
+      this.scene.add(mesh, rim);
+      // Outer spots go off slightly later than the one under the player.
+      this.hazards.push({ owner: e, mesh, rim, fuse: ERUPTION_FUSE + (i ? 0.25 : 0) });
+    }
+  }
+
+  /** Lift every vertex of a flat marker onto the terrain, so slopes never cut through it. */
+  private drapeOnGround(mesh: THREE.Mesh, lift: number): void {
+    const pos = mesh.geometry.attributes.position;
+    const { x, y, z } = mesh.position;
+    for (let i = 0; i < pos.count; i++) pos.setY(i, getGroundHeight(x + pos.getX(i), z + pos.getZ(i)) - y + lift);
+  }
+
+  private removeHazard(h: Hazard): void {
+    for (const mesh of [h.mesh, h.rim]) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
+  }
+
+  private clearHazards(owner: Enemy): void {
+    this.hazards = this.hazards.filter((h) => {
+      if (h.owner === owner) this.removeHazard(h);
+      return h.owner !== owner;
+    });
+  }
+
+  private updateHazards(dt: number, player: PlayerController, vfx: VfxSystem): void {
+    this.hazards = this.hazards.filter((h) => {
+      h.fuse -= dt;
+      // The disc burns brighter until the fuse runs out.
+      h.mesh.material.opacity = THREE.MathUtils.lerp(0.12, 0.7, THREE.MathUtils.clamp(1 - h.fuse / ERUPTION_FUSE, 0, 1));
+      if (h.fuse > 0) return true;
+      const { radius, damage } = eliteMoves.eruption;
+      const at = h.mesh.position;
+      const color = h.owner.villain?.fx ?? 0xf43f5e;
+      vfx.spawnShockwaveRing(at, color, radius, 0.4);
+      vfx.spawnParticles(at.clone().add(new THREE.Vector3(0, 0.4, 0)), color, 14, 8);
+      this.onBossSlamShake?.();
+      const gap = Math.hypot(player.position.x - at.x, player.position.z - at.z);
+      if (!player.isDefeated && gap <= radius && player.position.y - at.y < 1.6) player.takeDamage(damage, vfx, at);
+      this.removeHazard(h);
+      return false;
+    });
+  }
+
+  /** Step through the void and reappear behind the player. */
+  private blinkBehind(e: Enemy, player: PlayerController, vfx: VfxSystem): void {
+    const color = e.villain?.fx ?? 0xb04dff;
+    const chest = new THREE.Vector3(0, 1.2, 0);
+    vfx.spawnParticles(e.position.clone().add(chest), color, 18, 6);
+    vfx.spawnShockwaveRing(e.position, color, 2.2, 0.35);
+    const side = new THREE.Vector3(Math.sin(player.facingYaw), 0, Math.cos(player.facingYaw)).multiplyScalar(-2.3);
+    let x = player.position.x + side.x;
+    let z = player.position.z + side.z;
+    // Never reappear in deep water: use the other side, or stay put.
+    if (riverDepth(x, z) > 0.8) {
+      x = player.position.x - side.x;
+      z = player.position.z - side.z;
+    }
+    if (riverDepth(x, z) <= 0.8) e.position.set(x, getGroundHeight(x, z), z);
+    vfx.spawnParticles(e.position.clone().add(chest), color, 18, 6);
   }
 
   private beginEliteMove(e: Enemy, move: EliteMove, dir: THREE.Vector3): void {
@@ -671,7 +790,7 @@ export class EnemyManager {
         const geo = new THREE.PlaneGeometry(1, 1);
         geo.rotateX(-Math.PI / 2);
         e.lane = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-          color: e.type === 'boss' ? 0xc096f2 : 0xe9a659, transparent: true, opacity: 0.46, depthWrite: false,
+          color: e.type === 'boss' ? e.villain?.fx ?? 0xc096f2 : 0xe9a659, transparent: true, opacity: 0.46, depthWrite: false,
         }));
         e.group.add(e.lane);
       }
@@ -679,12 +798,23 @@ export class EnemyManager {
       e.lane.scale.set(move === 'crescent' ? 1.6 : 2.4, 1, len);
       e.lane.position.set(0, 0.11, len / 2);
       e.lane.visible = true;
+    } else if (move === 'volley') {
+      if (!e.fan) {
+        e.fan = new THREE.Group();
+        const material = new THREE.MeshBasicMaterial({ color: e.villain?.fx ?? 0xc096f2, transparent: true, opacity: 0.4, depthWrite: false });
+        for (const angle of VOLLEY) {
+          const strip = new THREE.PlaneGeometry(1.1, 10).rotateX(-Math.PI / 2).translate(0, 0.11, 5.6).rotateY(angle);
+          e.fan.add(new THREE.Mesh(strip, material));
+        }
+        e.group.add(e.fan);
+      }
+      e.fan.visible = true;
     } else if (e.telegraphRing) {
       e.telegraphRing.scale.setScalar(spec.radius / (e.type === 'hammer' ? 2.85 : 3.3));
       (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.63;
     }
     const clip = e.type === 'hammer' ? (move === 'charge' ? 'idle' : 'jumpSlash')
-      : move === 'slam' ? 'combo3' : move === 'rush' ? 'guard' : 'combo2';
+      : move === 'slam' ? 'combo3' : move === 'rush' || move === 'blink' ? 'guard' : move === 'eruption' ? 'combo3' : 'combo2';
     this.playEnemyClip(e, clip, 0.10, (e.actions?.[clip]?.getClip().duration ?? 1) / (spec.windup + spec.active + 0.4), true);
   }
 
@@ -697,14 +827,25 @@ export class EnemyManager {
       e.stateTimer -= dt;
       if (e.state === 'windup') {
         if (e.stateTimer > 0) return;
-        if (e.lane) e.lane.visible = false;
-        if (e.telegraphRing) (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
+        this.hideTelegraphs(e);
         e.state = 'lunge';
         e.stateTimer = spec.active;
         if (move === 'charge' || move === 'rush') this.playEnemyClip(e, 'run', 0.06, 1.65, true);
         if (move === 'crescent') {
-          vfx.spawnEnemyOrb(e.position, e.lungeDir, 0xd39aff, spec.damage, checkProjectile, true);
+          vfx.spawnEnemyOrb(e.position, e.lungeDir, e.villain?.fx ?? 0xd39aff, spec.damage, checkProjectile, true);
           sound.playSlash(0.78);
+        } else if (move === 'volley') {
+          const up = new THREE.Vector3(0, 1, 0);
+          for (const angle of VOLLEY) {
+            vfx.spawnEnemyOrb(e.position, e.lungeDir.clone().applyAxisAngle(up, angle), e.villain?.fx ?? 0xd39aff, spec.damage, checkProjectile, true);
+          }
+          sound.playSlash(0.9);
+        } else if (move === 'eruption') {
+          vfx.spawnShockwaveRing(e.position, e.villain?.fx ?? 0xbe80dd, 2.6, 0.4);
+          this.spawnEruption(e, player);
+          this.onBossSlamShake?.();
+        } else if (move === 'blink') {
+          this.blinkBehind(e, player, vfx);
         }
         return;
       }
@@ -717,12 +858,17 @@ export class EnemyManager {
       }
       if (e.stateTimer > 0) return;
       if (move === 'hammer' || move === 'slam') {
-        vfx.spawnShockwaveRing(e.position, boss ? 0xbe80dd : 0xd3a064, spec.radius, 0.42);
+        vfx.spawnShockwaveRing(e.position, boss ? e.villain?.fx ?? 0xbe80dd : 0xd3a064, spec.radius, 0.42);
         if (this.canHitPlayer(e, player, spec.radius)) player.takeDamage(spec.damage, vfx, e.position);
         this.onBossSlamShake?.();
       } else if (move === 'scythe') {
-        vfx.spawnSlashArc(e.position, e.group.rotation.y, 0.2, 0xcf99ed, spec.radius, 0.22);
+        vfx.spawnSlashArc(e.position, e.group.rotation.y, 0.2, e.villain?.fx ?? 0xcf99ed, spec.radius, 0.22);
         if (this.canHitPlayer(e, player, spec.radius, -0.12)) player.takeDamage(spec.damage, vfx, e.position);
+      } else if (move === 'blink') {
+        // The follow-up sweep has its own wind-up, so there is time to dodge it.
+        const facing = player.position.clone().sub(e.position).setY(0);
+        this.beginEliteMove(e, 'scythe', facing.lengthSq() > 0.001 ? facing.normalize() : dir);
+        return;
       } else if (move === 'rush' && e.phase2Triggered) {
         this.beginEliteMove(e, 'scythe', dir);
         return;
@@ -741,7 +887,10 @@ export class EnemyManager {
     const inReach = dist <= 3.0;
     const atRange = dist >= 4 && dist < (boss ? 14 : 8);
     if (e.attackCooldown <= 0 && (inReach || atRange)) {
-      const next = inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
+      const signature = boss ? e.villain?.signature : null;
+      // Every third attack (every second one once awakened) is the villain's signature.
+      const special = signature && turn % (e.phase2Triggered ? 2 : 3) === 1;
+      const next: EliteMove = special ? signature : inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
         : boss ? (e.phase2Triggered && turn % 2 === 0 ? 'rush' : 'crescent') : 'charge';
       e.attackCount = turn + 1;
       this.beginEliteMove(e, next, dir);
@@ -752,7 +901,7 @@ export class EnemyManager {
         dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * 6 - e.position.z).normalize();
         e.group.rotation.y = Math.atan2(dir.x, dir.z);
       }
-      e.position.addScaledVector(dir, (boss ? 3.6 : 2.9) * dt);
+      e.position.addScaledVector(dir, (boss ? e.villain?.speed ?? 3.6 : 2.9) * dt);
       this.playEnemyClip(e, 'run', 0.15, 0.85);
     } else this.playEnemyClip(e, boss ? 'guard' : 'idle', 0.18);
   }
@@ -764,6 +913,7 @@ export class EnemyManager {
       e.deathTimer = Math.max(0, (e.deathTimer ?? 0) - dt);
       e.mixer?.update(dt);
       e.vrm?.update(dt);
+      e.costume?.update(dt);
       if (e.type === 'slime') e.visualRoot.scale.setScalar(Math.max(0.02, (e.deathTimer ?? 0) / 0.85));
       if (e.deathTimer === 0) {
         this.scene.remove(e.group);
@@ -787,6 +937,8 @@ export class EnemyManager {
         this.spawnWave(this.waveNumber);
       }
     }
+
+    this.updateHazards(dt, player, vfx);
 
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -830,6 +982,7 @@ export class EnemyManager {
         if (!player.isDefeated && e.staggerTimer === 0) e.state = 'chase';
         e.mixer?.update(dt);
         e.vrm?.update(dt);
+        e.costume?.update(dt);
         if (e.type === 'slime') {
           const squash = Math.sin((e.staggerTimer ?? 0) * 14) * 0.12;
           e.visualRoot.scale.set(1 + squash, 1 - squash, 1 + squash);
@@ -898,8 +1051,8 @@ export class EnemyManager {
       else {
         if (e.type === 'boss' && !e.phase2Triggered && e.hp <= e.maxHp * 0.5) {
           e.phase2Triggered = true;
-          vfx.spawnShockwaveRing(e.position, 0xb36df3, 5, 0.55);
-          vfx.spawnDamagePopup(e.position, 'ABYSSAL AWAKENING', 'reaction');
+          vfx.spawnShockwaveRing(e.position, e.villain?.fx ?? 0xb36df3, 5, 0.55);
+          vfx.spawnDamagePopup(e.position, e.villain?.awakening ?? 'ABYSSAL AWAKENING', 'reaction');
           this.spawnSlime(e.position.x - 3, e.position.z + 2);
           this.spawnSlime(e.position.x + 3, e.position.z + 2);
         }
@@ -911,6 +1064,7 @@ export class EnemyManager {
         e.position.y = getGroundHeight(e.position.x, e.position.z);
         e.mixer?.update(dt);
         e.vrm?.update(dt);
+        e.costume?.update(dt);
       }
 
       const r = Math.hypot(e.position.x, e.position.z);
@@ -921,7 +1075,7 @@ export class EnemyManager {
       }
 
       const headWorld = e.position.clone();
-      headWorld.y += e.type === 'boss' ? 2.55 : e.type === 'hammer' ? 2.35 : 1.45;
+      headWorld.y += e.type === 'boss' ? (e.villain?.signature ? 3.15 : 2.55) : e.type === 'hammer' ? 2.35 : 1.45;
       this.projVec.copy(headWorld).project(camera);
       if (this.projVec.z > 1 || dist > 38) {
         e.hpBarEl.style.display = 'none';

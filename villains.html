@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Cronic — Villain Gallery</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #24262b; color: #eee; font: 14px system-ui, sans-serif; }
+  canvas { display: block; }
+  nav { position: fixed; left: 16px; bottom: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+  button, a { background: #3a3d45; color: #eee; border: 1px solid #5a5e69; border-radius: 6px; padding: 8px 12px; font: inherit; cursor: pointer; text-decoration: none; }
+  button.on { background: #b23a34; border-color: #ff8a70; }
+</style>
+</head>
+<body>
+<!-- Development page: open /villains.html while `npm run dev` is running. Drag to orbit. -->
+<nav id="nav"></nav>
+<canvas id="view"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { loadVrmFromUrl } from './src/assets.ts';
+import { buildCharacterClips } from './src/characterMotions.ts';
+import { VILLAINS, dressVillain } from './src/villains.ts';
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.querySelector('#view'), antialias: true, preserveDrawingBuffer: true });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x3a3d43);
+scene.add(new THREE.HemisphereLight(0xe5f3ff, 0x4c414f, 2.2));
+const key = new THREE.DirectionalLight(0xffe9d4, 3);
+key.position.set(-2, 4, 4);
+const rim = new THREE.DirectionalLight(0x9fc0ff, 2);
+rim.position.set(3, 3, -4);
+scene.add(key, rim);
+const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 60);
+const controls = new OrbitControls(camera, renderer.domElement);
+const resize = () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+};
+addEventListener('resize', resize);
+resize();
+camera.position.set(0, 1.5, 6);
+controls.target.set(0, 1.15, 0);
+
+const vrm = await loadVrmFromUrl('./assets/shibu-boss.vrm');
+vrm.scene.add(vrm.humanoid.normalizedHumanBonesRoot);
+scene.add(vrm.scene);
+const mixer = new THREE.AnimationMixer(vrm.humanoid.normalizedHumanBonesRoot);
+const clips = buildCharacterClips(vrm);
+let costume, frozen = false;
+const play = (name, time) => {
+  mixer.stopAllAction();
+  mixer.clipAction(clips[name]).reset().play();
+  if (time !== undefined) mixer.setTime(time);
+};
+const draw = (dt) => {
+  mixer.update(dt);
+  vrm.update(dt);
+  costume?.update(dt);
+  controls.update();
+  renderer.render(scene, camera);
+};
+const show = (id) => {
+  costume = dressVillain(vrm, id);
+  document.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === id));
+};
+const nav = document.querySelector('#nav');
+const button = (label, fn, v) => {
+  const b = document.createElement('button');
+  b.textContent = label;
+  if (v) b.dataset.v = v;
+  b.onclick = fn;
+  nav.append(b);
+};
+for (const [id, v] of Object.entries(VILLAINS)) button(v.name, () => show(id), id);
+for (const clip of ['idle', 'guard', 'run', 'combo2', 'combo3']) button(clip, () => play(clip));
+
+play('idle');
+show(new URLSearchParams(location.search).get('villain') in VILLAINS ? new URLSearchParams(location.search).get('villain') : 'ember');
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { const dt = Math.min(0.05, clock.getDelta()); if (!frozen) draw(dt); });
+// Fixed poses for screenshots.
+window.gallery = (id, clip, time, from, look = [0, 1.15, 0]) => {
+  frozen = true;
+  show(id);
+  play(clip, time);
+  camera.position.set(...from);
+  controls.target.set(...look);
+  for (let i = 0; i < 30; i++) draw(0.0001);
+};
+window.vrm = vrm;
+window.ready = true;
+</script>
+</body>
+</html>
