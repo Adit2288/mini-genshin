@@ -10,6 +10,7 @@ import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
 import { sound } from './audio';
+import { VILLAIN_ORDER } from './villains';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
@@ -52,7 +53,10 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-const lowQuality = new URLSearchParams(location.search).get('quality') === 'low';
+const params = new URLSearchParams(location.search);
+const lowQuality = params.get('quality') === 'low';
+// `?villain=ember` starts the run with that villain instead of the Overlord.
+const firstVillain = VILLAIN_ORDER.find((id) => id === params.get('villain'));
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowQuality ? 1 : 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = !lowQuality;
@@ -101,7 +105,8 @@ async function initGame(): Promise<void> {
     },
     () => {
       shakeIntensity = Math.max(shakeIntensity, 0.22);
-    }
+    },
+    firstVillain
   );
 
   const registerComboHit = (): void => {

@@ -10,6 +10,7 @@ import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
 import { getGroundHeight, getRiverCenterZ, getRiverHalfWidth, WATER_LEVEL } from '../src/world';
 import { prepareKatana } from '../src/assets';
+import { dressVillain, VILLAIN_ORDER, VILLAINS, villainForWave } from '../src/villains';
 
 // Preserve the real mesh, skin and VRM metadata. Texture decoding needs a browser,
 // so the CPU regression fixture substitutes plain materials only.
@@ -203,6 +204,122 @@ test('guardian charges the marked lane and the awakened boss follows its rush wi
       if (kind === 'boss') assert.equal(enemy.move, 'scythe');
       else assert.equal(enemy.state, 'recover');
     }
+  } finally {
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
+});
+
+async function loadBossVrm() {
+  const boss = (await loader.parseAsync(withoutTextures('public/assets/shibu-boss.vrm'), '')).userData.vrm;
+  VRMUtils.rotateVRM0(boss);
+  boss.scene.add(boss.humanoid.normalizedHumanBonesRoot);
+  return boss;
+}
+
+test('each wave brings the next villain and the rotation can start anywhere', () => {
+  assert.deepEqual([1, 2, 3, 4, 5].map((w) => villainForWave(w)), ['overlord', 'ember', 'rime', 'void', 'overlord']);
+  assert.deepEqual([1, 2, 3].map((w) => villainForWave(w, 'void')), ['void', 'overlord', 'ember']);
+});
+
+test('villain costumes are well formed and come off without a trace', async () => {
+  const boss = await loadBossVrm();
+  const snapshot = () => {
+    const out: string[] = [];
+    boss.scene.traverse((o: any) => out.push(`${o.name}|${o.visible}|${o.position.toArray().map((n: number) => n.toFixed(6))}`));
+    return out;
+  };
+  const before = snapshot();
+  for (const id of VILLAIN_ORDER.filter((v) => v !== 'overlord')) {
+    const costume = dressVillain(boss, id);
+    for (let i = 0; i < 20; i++) {
+      boss.scene.position.x += 0.05;
+      costume.update(1 / 60);
+    }
+    boss.scene.position.x = 0;
+    boss.scene.traverse((o: any) => {
+      if (!o.geometry || !o.visible) return;
+      for (const name of ['position', 'color', 'normal']) {
+        const attr = o.geometry.attributes[name];
+        if (attr) assert.ok(attr.array.every(Number.isFinite), `${id} ${o.name} ${name}`);
+      }
+    });
+    assert.ok(boss.scene.getObjectByName('VillainWeapon'), id);
+  }
+  dressVillain(boss, 'overlord');
+  assert.equal(boss.scene.getObjectByName('VillainWeapon'), undefined);
+  assert.deepEqual(snapshot(), before);
+});
+
+test('signature attacks: eruptions can be walked out of, volleys fan out, blinks are followed by a telegraphed sweep', async () => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  try {
+    const boss = await loadBossVrm();
+    const camera = new THREE.PerspectiveCamera();
+    const start = (id: any) => {
+      reset();
+      const orbs: THREE.Vector3[] = [];
+      const fx: any = new Proxy({}, {get: (_, key) => key === 'spawnEnemyOrb' ? (_o: any, dir: THREE.Vector3) => orbs.push(dir.clone()) : () => {}});
+      const manager: any = new EnemyManager(new THREE.Scene(), element() as any, {...assets, ultimateMonsterVrm: boss}, undefined, undefined, id);
+      const e = manager.enemies.find((x: any) => x.type === 'boss');
+      assert.equal(e.name, VILLAINS[id as keyof typeof VILLAINS].name);
+      manager.enemies = [e];
+      e.position.set(8, getGroundHeight(8, 18), 18);
+      e.attackCooldown = 0;
+      e.attackCount = 1;
+      player.position.copy(e.position).z += 6;
+      const run = (seconds: number) => { for (let t = 0; t < seconds; t += 1/60) { manager.update(1/60, player, camera, fx); manager.enemies = [e]; } };
+      return {manager, e, orbs, run};
+    };
+
+    for (const dodge of [false, true]) {
+      const {manager, e, run} = start('ember');
+      run(0.05);
+      assert.equal(e.move, 'eruption');
+      run(0.75);
+      assert.equal(manager.hazards.length, 3);
+      assert.equal(player.hp, player.maxHp);
+      // Sidestep between the outer spots.
+      if (dodge) {
+        const spots = manager.hazards.map((h: any) => h.mesh.position.clone());
+        for (let a = 0; a < 6.28; a += 0.05) {
+          const x = spots[0].x + Math.cos(a) * 2.6, z = spots[0].z + Math.sin(a) * 2.6;
+          if (spots.every((s: any) => Math.hypot(s.x - x, s.z - z) > 2.2)) { player.position.set(x, getGroundHeight(x, z), z); break; }
+        }
+      }
+      e.attackCooldown = 99; e.state = 'recover'; e.stateTimer = 99;
+      run(1.4);
+      assert.equal(manager.hazards.length, 0);
+      assert.equal(player.hp === player.maxHp, dodge);
+    }
+
+    const rime = start('rime');
+    rime.run(0.05);
+    assert.equal(rime.e.move, 'volley');
+    assert.ok(rime.e.fan.visible);
+    rime.run(0.9);
+    assert.equal(rime.orbs.length, 5);
+    assert.equal(rime.e.fan.visible, false);
+
+    const hollow = start('void');
+    hollow.run(0.05);
+    assert.equal(hollow.e.move, 'blink');
+    hollow.run(0.75);
+    assert.equal(hollow.e.move, 'scythe');
+    assert.equal(hollow.e.state, 'windup');
+    assert.equal(player.hp, player.maxHp);
+    const behind = hollow.e.position.clone().sub(player.position).setY(0);
+    assert.ok(behind.length() < 2.6);
+    assert.ok(behind.normalize().dot(new THREE.Vector3(Math.sin(player.facingYaw), 0, Math.cos(player.facingYaw))) < -0.9);
+
+    // Falling mid-eruption clears the marked ground with it.
+    const last = start('ember');
+    last.run(0.85);
+    assert.ok(last.manager.hazards.length > 0);
+    last.manager.damageEnemy(last.e, 1e6, 'normal', vfx);
+    assert.equal(last.manager.hazards.length, 0);
   } finally {
     delete (globalThis as any).document;
     delete (globalThis as any).window;

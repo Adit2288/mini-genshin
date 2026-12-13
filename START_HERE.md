@@ -34,6 +34,23 @@ This disables real-time shadows and the bloom pass and limits pixel density. It 
 - Tab / middle mouse button: cycle target lock.
 - H: help; M: sound; T: time of day.
 
+## Villains
+
+Each wave brings a different boss, in this order, then repeats:
+
+| Wave | Villain | `?villain=` | Signature attack |
+| :--- | :--- | :--- | :--- |
+| 1 | Remnant Overlord | `overlord` | None (original moves) |
+| 2 | Vharok, the Ember Tyrant | `ember` | Marks the ground, which then erupts. Keep moving. |
+| 3 | Skaldrith, the Rime Reaver | `rime` | Fan of five ice crescents. Stand between the lanes. |
+| 4 | Nyxaroth, the Hollow Seer | `void` | Vanishes, reappears behind you, then sweeps. |
+
+To start with a particular villain, add it to the address: http://localhost:5173/?villain=ember
+
+To look at them up close while `npm run dev` is running, open http://localhost:5173/villains.html
+
+Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
+
 ## Included changes
 
 - Three distinct licensed sword animations, each with its own contact/recovery timing.
