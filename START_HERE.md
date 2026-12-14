@@ -77,7 +77,7 @@ To start with a particular villain, add it to the address: http://localhost:5173
 
 To look at them up close while `npm run dev` is running, open http://localhost:5173/villains.html
 
-Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
+Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; the Gate Warden's armour and the Hydro Slime are in `src/minions.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
 
 ## Ultimates
 

@@ -15,6 +15,7 @@ import { ENKA, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOn
 import { buildEnkanomiya, ENKA_TREES } from '../src/enkanomiya';
 import { buildWisteriaPeak, WISTERIA_TREES } from '../src/wisteria';
 import { prepareKatana } from '../src/assets';
+import { buildSlime, buildWarden } from '../src/minions';
 import { dressVillain, VILLAIN_ORDER, VILLAINS, villainForWave } from '../src/villains';
 
 // Preserve the real mesh, skin and VRM metadata. Texture decoding needs a browser,
@@ -423,6 +424,41 @@ test('every enemy ultimate hits a player who ignores it and can be escaped on fo
     delete (globalThis as any).document;
     delete (globalThis as any).window;
   }
+});
+
+test('warden suit follows the animated rig and is shared; the slime keeps its face on its skin', async () => {
+  const pack = await loader.parseAsync(withoutTextures('public/assets/anims-humanoid.glb'), '');
+  const warden = buildWarden(pack.scene);
+  const suit: any = warden.getObjectByName('Warden_solid');
+  const again: any = buildWarden(pack.scene).getObjectByName('Warden_solid');
+  assert.equal(suit.geometry, again.geometry);
+  assert.notEqual(suit.skeleton, again.skeleton);
+  const bounds = () => {
+    warden.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    const v = new THREE.Vector3();
+    for (let i = 0; i < suit.geometry.attributes.position.count; i += 7) box.expandByPoint(suit.getVertexPosition(i, v).applyMatrix4(suit.matrixWorld));
+    return box;
+  };
+  const mixer = new THREE.AnimationMixer(warden);
+  const pose = (name: string, time: number) => {
+    mixer.stopAllAction();
+    mixer.clipAction(pack.animations.find((a: any) => a.name.endsWith(name))!).play();
+    mixer.setTime(time);
+    return bounds();
+  };
+  const idle = pose('Idle_swordRight', 0.5);
+  assert.ok(Math.abs(idle.min.y) < 0.12, `feet at ${idle.min.y}`);
+  assert.ok(idle.max.y > 2.6 && idle.max.y < 3.4, `top at ${idle.max.y}`);
+  assert.ok(pose('swordAttackJump', 0.6).max.y < idle.max.y - 0.3, 'the hammer swings down');
+
+  const slime = buildSlime();
+  slime.update(1, 0, true);
+  slime.object.updateMatrixWorld(true);
+  slime.object.traverse((o: any) => {
+    if (o.geometry) assert.ok(o.geometry.attributes.position.array.every(Number.isFinite));
+    assert.ok(o.matrixWorld.elements.every(Number.isFinite));
+  });
 });
 
 test('villain ultimates ignore the grace after a lesser hit, but not a dodge', () => {
