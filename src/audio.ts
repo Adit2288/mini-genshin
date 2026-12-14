@@ -1,3 +1,13 @@
+/** A recording being played. */
+export interface VoiceClip {
+  readonly playing: boolean;
+  /** Seconds since it started. */
+  readonly time: number;
+  /** How far the mouth is open right now, 0 to 1. */
+  level(): number;
+  stop(): void;
+}
+
 /**
  * Lightweight Web Audio API synthesizer for Cronic 2.0 combat & wave SFX.
  */
@@ -23,10 +33,58 @@ class SoundEngine {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
+    if (this.voiceGain) this.voiceGain.gain.value = this.muted ? 0 : 1;
     return this.muted;
   }
 
   private noiseBuffer?: AudioBuffer;
+  private voiceGain: GainNode | null = null;
+
+  /** A recording, or null when there is none. */
+  async loadVoice(url: string): Promise<AudioBuffer | null> {
+    try {
+      const response = await fetch(url);
+      // The development server answers missing files with the start page.
+      if (!response.ok || response.headers.get('content-type')?.includes('html')) return null;
+      const data = await response.arrayBuffer();
+      return await new OfflineAudioContext(1, 1, 44100).decodeAudioData(data);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Null when the browser does not allow sound yet, or the game is muted. */
+  playVoice(recording: AudioBuffer): VoiceClip | null {
+    const ctx = this.ensureContext();
+    // A suspended context would blurt the line out later.
+    if (!ctx || ctx.state !== 'running') return null;
+    const source = ctx.createBufferSource();
+    source.buffer = recording;
+    const gain = this.voiceGain = ctx.createGain();
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 512;
+    const wave = new Float32Array(meter.fftSize);
+    source.connect(meter).connect(gain).connect(ctx.destination);
+    let playing = true;
+    source.onended = () => { playing = false; };
+    source.start();
+    const started = ctx.currentTime;
+    return {
+      get time() { return ctx.currentTime - started; },
+      get playing() { return playing; },
+      level: () => {
+        meter.getFloatTimeDomainData(wave);
+        let sum = 0;
+        for (const v of wave) sum += v * v;
+        return Math.min(1, Math.sqrt(sum / wave.length) * 2.8);
+      },
+      stop: () => {
+        if (!playing) return;
+        gain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+        source.stop(ctx.currentTime + 0.3);
+      },
+    };
+  }
 
   private noise(duration: number, startHz: number, endHz: number, volume: number): void {
     const ctx = this.ensureContext();
@@ -80,6 +138,26 @@ class SoundEngine {
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  /** The string snaps and the arrow hisses away. */
+  playBow(strength = 1): void {
+    this.sweep('triangle', 250 + 60 * strength, 95, 0.13, 0.13 * strength);
+    this.noise(0.16, 2600, 700, 0.17 * strength);
+  }
+
+  /** Creak of the limbs as the string is drawn. */
+  playDraw(): void {
+    this.noise(0.12, 420, 900, 0.07);
+  }
+
+  playArrowHit(): void {
+    this.noise(0.07, 1500, 380, 0.17);
+  }
+
+  /** Soft rising chime for nature magic. */
+  playBloom(): void {
+    [523, 659, 784, 1047].forEach((note, i) => this.sweep('sine', note, note * 1.01, 0.35 + i * 0.12, 0.05, 0.03 + i * 0.05));
   }
 
   playHit(electro = false): void {

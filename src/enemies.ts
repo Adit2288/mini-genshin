@@ -11,6 +11,8 @@ import { ActiveHitEvent, PlayerController } from './player';
 import { VfxSystem } from './vfx';
 import { buildSlime, buildWarden, Slime } from './minions';
 import { sound } from './audio';
+import { Briar } from './archery';
+import type { ProjectileHit } from './archery';
 import { castUltimate, Effect, Stage, UltimateId, ULTIMATES } from './ultimates';
 import { Costume, dressVillain, VILLAINS, VillainDef, villainForWave, VillainId } from './villains';
 
@@ -57,6 +59,10 @@ export interface Enemy {
   staggerTimer?: number;
   poise?: number;
   knockVelocity?: THREE.Vector3;
+  /** Seconds left held in place by vines. */
+  rootTimer?: number;
+  /** Seconds until nature can make this slime bloom again. */
+  bloomTimer?: number;
   deathTimer?: number;
   attackHit?: boolean;
   stateTimer: number;
@@ -537,13 +543,50 @@ export class EnemyManager {
     return ring;
   }
 
-  checkProjectileHit(pos: THREE.Vector3, damage: number, vfx: VfxSystem): boolean {
+  /** The enemy an archer most likely means: near the middle of the view, then nearest. */
+  findAimTarget(from: THREE.Vector3, yaw: number, range = 27, halfAngle = 0.42): Enemy | null {
+    let best: Enemy | null = null;
+    let bestScore = Infinity;
     for (const enemy of this.enemies) {
       if (enemy.dead) continue;
+      const dx = enemy.position.x - from.x;
+      const dz = enemy.position.z - from.z;
+      const dist = Math.hypot(dx, dz);
+      const turn = Math.atan2(dx, dz) - yaw;
+      const off = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)));
+      // Anything very close counts even at the edge of the view.
+      if (dist > range || off > (dist < 4 ? 1.3 : halfAngle)) continue;
+      const score = dist + off * 22;
+      if (score < bestScore) { best = enemy; bestScore = score; }
+    }
+    return best;
+  }
+
+  /** Hold an enemy in place. Bosses tear free sooner. */
+  rootEnemy(enemy: Enemy, seconds: number, vfx: VfxSystem): void {
+    if (enemy.dead || enemy.state === 'ultimate') return;
+    const time = enemy.type === 'boss' ? seconds * 0.5 : seconds;
+    if ((enemy.rootTimer ?? 0) < 0.1) vfx.addEffect((scene) => new Briar(scene, enemy.position, time, enemy.type === 'slime' ? 1 : 1.45));
+    enemy.rootTimer = Math.max(enemy.rootTimer ?? 0, time);
+  }
+
+  checkProjectileHit(pos: THREE.Vector3, damage: number, vfx: VfxSystem, arrow?: ProjectileHit): boolean {
+    for (const enemy of this.enemies) {
+      if (enemy.dead || arrow?.struck.has(enemy.id)) continue;
       const dx = enemy.position.x - pos.x;
       const dz = enemy.position.z - pos.z;
       if (pos.y < enemy.position.y - 0.2 || pos.y > enemy.position.y + (enemy.type === 'slime' ? 1.7 : 2.8)) continue;
       if (Math.hypot(dx, dz) <= enemy.radius + 0.55) {
+        if (arrow) {
+          arrow.struck.add(enemy.id);
+          const dmg = Math.round(damage * (0.94 + Math.random() * 0.14));
+          this.damageEnemy(enemy, enemy.state === 'ultimate' ? Math.round(dmg * ULTIMATE_GUARD) : dmg, 'nature', vfx);
+          if (arrow.root) this.rootEnemy(enemy, arrow.root, vfx);
+          // Light arrows only wear down poise, or nothing could ever reach an archer.
+          this.flinch(enemy, arrow.direction, arrow.heavy ?? false, arrow.heavy ? 4 : 1, !arrow.heavy);
+          this.tryTriggerReaction(enemy, 'nature', vfx);
+          return true;
+        }
         this.damageEnemy(enemy, damage, 'electro', vfx);
         this.tryTriggerReaction(enemy, 'electro', vfx);
         return true;
@@ -572,31 +615,46 @@ export class EnemyManager {
       hitsLanded++;
       const dmg = Math.round(hit.damage * (0.94 + Math.random() * 0.14));
       const shielded = enemy.state === 'ultimate' && hit.kind !== 'ultimate';
-      this.damageEnemy(enemy, shielded ? Math.round(dmg * ULTIMATE_GUARD) : dmg, hit.element === 'electro' ? 'electro' : 'normal', vfx);
+      this.damageEnemy(enemy, shielded ? Math.round(dmg * ULTIMATE_GUARD) : dmg, hit.element === 'physical' ? 'normal' : hit.element, vfx);
       this.tryTriggerReaction(enemy, hit.element, vfx);
-      if (enemy.dead) continue;
-
-      // Nothing interrupts an ultimate.
-      if (dist > 0.01 && enemy.state !== 'ultimate') {
-        const heavy = hit.kind === 'combo3' || hit.kind === 'burstQ' || hit.kind === 'ultimate';
-        const kb = (hit.pinning ? 0 : heavy ? 6 : 2.5) * (enemy.type === 'boss' ? 0.25 : 1);
-        enemy.knockVelocity = toTarget.normalize().multiplyScalar(kb);
-        enemy.poise = (enemy.poise ?? 0) + (heavy ? 2 : 1);
-        if (enemy.type !== 'boss' || enemy.poise >= 4) {
-          enemy.poise = 0;
-          enemy.staggerTimer = heavy ? 0.55 : 0.24;
-          enemy.state = 'stagger';
-          enemy.attackCooldown = Math.max(enemy.attackCooldown, 0.55);
-          this.hideTelegraphs(enemy);
-          this.playEnemyClip(enemy, heavy ? 'stagger' : 'hurt', 0.04, 1, true);
-        }
-      }
+      if (hit.root) this.rootEnemy(enemy, hit.root, vfx);
+      const heavy = hit.kind === 'combo3' || hit.kind === 'burstQ' || hit.kind === 'ultimate';
+      if (dist > 0.01) this.flinch(enemy, toTarget, heavy && !hit.light, hit.pinning || hit.light ? 0 : heavy ? 6 : 2.5, hit.light);
     }
     return hitsLanded;
   }
 
-  private tryTriggerReaction(enemy: Enemy, element: 'physical' | 'electro', vfx: VfxSystem): void {
-    if (element !== 'electro' || enemy.aura !== 'hydro' || enemy.dead) return;
+  /** Recoil from a hit. `light` hits need to add up before they interrupt anyone. */
+  private flinch(enemy: Enemy, direction: THREE.Vector3, heavy: boolean, push: number, light = false): void {
+    // Nothing interrupts an ultimate.
+    if (enemy.dead || enemy.state === 'ultimate') return;
+    enemy.knockVelocity = direction.clone().setY(0).normalize().multiplyScalar(push * (enemy.type === 'boss' ? 0.25 : 1));
+    enemy.poise = (enemy.poise ?? 0) + (heavy ? 2 : light ? 0.5 : 1);
+    if (enemy.poise < (enemy.type === 'boss' ? 4 : light ? 1 : 0)) return;
+    enemy.poise = 0;
+    enemy.staggerTimer = heavy ? 0.55 : 0.24;
+    enemy.state = 'stagger';
+    enemy.attackCooldown = Math.max(enemy.attackCooldown, 0.55);
+    this.hideTelegraphs(enemy);
+    this.playEnemyClip(enemy, heavy ? 'stagger' : 'hurt', 0.04, 1, true);
+  }
+
+  private tryTriggerReaction(enemy: Enemy, element: 'physical' | 'electro' | 'nature', vfx: VfxSystem): void {
+    if (element === 'physical' || enemy.aura !== 'hydro' || enemy.dead) return;
+    if (element === 'nature') {
+      if ((enemy.bloomTimer ?? 0) > 0) return;
+      enemy.bloomTimer = 2;
+      // Water feeds the forest: the slime blooms and bursts over its neighbours.
+      const at = enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0));
+      sound.playBloom();
+      vfx.spawnDamagePopup(at, 'BLOOM!', 'reaction');
+      vfx.spawnShockwaveRing(enemy.position, 0x7ee787, 4, 0.4);
+      vfx.spawnParticles(at, 0xffb7d5, 12, 5);
+      for (const other of this.enemies) {
+        if (!other.dead && other.position.distanceTo(enemy.position) < 4) this.damageEnemy(other, other === enemy ? 160 : 190, 'nature', vfx);
+      }
+      return;
+    }
     sound.playElectroCharged();
     vfx.spawnDamagePopup(
       enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0)),
@@ -632,7 +690,7 @@ export class EnemyManager {
   private damageEnemy(
     enemy: Enemy,
     amount: number,
-    popupKind: 'normal' | 'electro',
+    popupKind: 'normal' | 'electro' | 'nature',
     vfx: VfxSystem
   ): void {
     if (enemy.dead) return;
@@ -642,7 +700,7 @@ export class EnemyManager {
     vfx.spawnDamagePopup(enemy.position, `${amount}`, popupKind);
     vfx.spawnParticles(
       enemy.position.clone().add(new THREE.Vector3(0, 0.95, 0)),
-      popupKind === 'electro' ? 0xc084fc : 0x67e8f9,
+      popupKind === 'electro' ? 0xc084fc : popupKind === 'nature' ? 0x8dffab : 0x67e8f9,
       6,
       4.5
     );
@@ -993,6 +1051,9 @@ export class EnemyManager {
         e.position.addScaledVector(e.knockVelocity, dt);
         e.knockVelocity.multiplyScalar(Math.exp(-12 * dt));
       }
+      const rooted = (e.rootTimer ?? 0) > 0;
+      e.bloomTimer = Math.max(0, (e.bloomTimer ?? 0) - dt);
+      if (rooted) e.rootTimer = e.rootTimer! - dt;
       const fromX = e.position.x;
       const fromZ = e.position.z;
       toPlayer.subVectors(player.position, e.position);
@@ -1112,6 +1173,12 @@ export class EnemyManager {
         e.mixer?.update(dt);
         e.vrm?.update(dt);
         e.costume?.update(dt);
+      }
+
+      // Vines stop walking and lunging, but not a villain that vanishes and reappears.
+      if (rooted && Math.hypot(e.position.x - fromX, e.position.z - fromZ) < 1) {
+        e.position.x = fromX;
+        e.position.z = fromZ;
       }
 
       const r = Math.hypot(e.position.x, e.position.z);

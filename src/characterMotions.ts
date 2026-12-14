@@ -4,8 +4,9 @@ import motionData from './motions.json';
 
 export type MotionKey = keyof typeof motionData.clips | 'throw' | 'cast' | 'hurt' | 'stagger' | 'death' | 'fall' | 'glide' | 'land' | 'swim' | 'guard';
 export type CharacterClips = Record<MotionKey, THREE.AnimationClip>;
-type Pose = Partial<Record<VRMHumanBoneName, [number, number, number]>>;
-type PoseFrame = { time: number; pose: Pose; drop?: number };
+/** Euler angles or a finished rotation, in the T-pose's own axes. */
+export type Pose = Partial<Record<VRMHumanBoneName, [number, number, number] | THREE.Quaternion>>;
+export type PoseFrame = { time: number; pose: Pose; drop?: number };
 export const LOOPING_MOTIONS = new Set<MotionKey>(['idle', 'walk', 'run', 'fall', 'glide', 'swim', 'guard']);
 
 /** Original supplemental keyframes, authored in the normalized humanoid T-pose. */
@@ -74,22 +75,28 @@ function supplemental(): Record<string, PoseFrame[]> {
   };
 }
 
+function trackName(vrm: VRM, bone: string): string | null {
+  const node = vrm.humanoid.getNormalizedBoneNode(bone as VRMHumanBoneName);
+  return node ? `${node.uuid}.quaternion` : null;
+}
+
+function hipRestOf(vrm: VRM): THREE.Vector3 {
+  const storedRest = vrm.scene.userData.motionHipRest as number[] | undefined;
+  const hipRest = storedRest ? new THREE.Vector3().fromArray(storedRest)
+    : vrm.humanoid.getNormalizedBoneNode('hips')?.position.clone() ?? new THREE.Vector3(0, 0.9, 0);
+  vrm.scene.userData.motionHipRest = hipRest.toArray();
+  return hipRest;
+}
+
 export function buildCharacterClips(vrm: VRM): CharacterClips {
   const clips = {} as CharacterClips;
   const legacy = vrm.meta?.metaVersion === '0';
-  const idle = motionData.clips.idle.rotations;
   const root = vrm.humanoid.getNormalizedBoneNode('hips');
-  const storedRest = vrm.scene.userData.motionHipRest as number[] | undefined;
-  const hipRest = storedRest ? new THREE.Vector3().fromArray(storedRest) : root?.position.clone() ?? new THREE.Vector3(0, 0.9, 0);
-  vrm.scene.userData.motionHipRest = hipRest.toArray();
-  function trackName(bone: string): string | null {
-    const node = vrm.humanoid.getNormalizedBoneNode(bone as VRMHumanBoneName);
-    return node ? `${node.uuid}.quaternion` : null;
-  }
+  const hipRest = hipRestOf(vrm);
   for (const [key, data] of Object.entries(motionData.clips)) {
     const tracks: THREE.KeyframeTrack[] = [];
     for (const [bone, values] of Object.entries(data.rotations)) {
-      const name = trackName(bone);
+      const name = trackName(vrm, bone);
       if (!name) continue;
       // VRM0's normalized rig faces -Z internally; VRM1 uses +Z.
       const out = values.flatMap(q => legacy ? q : [-q[0], q[1], -q[2], q[3]]);
@@ -100,32 +107,40 @@ export function buildCharacterClips(vrm: VRM): CharacterClips {
     clips[key as MotionKey] = new THREE.AnimationClip(key, data.duration, tracks);
   }
   for (const [key, frames] of Object.entries(supplemental())) {
-    if (key in clips) continue;
-    const tracks: THREE.KeyframeTrack[] = [];
-    const bones = new Set([...Object.keys(idle), ...frames.flatMap(f => Object.keys(f.pose))]);
-    for (const bone of bones) {
-      const name = trackName(bone);
-      if (!name) continue;
-      const values: number[] = [];
-      for (const frame of frames) {
-        const angles = frame.pose[bone as VRMHumanBoneName];
-        let q: THREE.Quaternion;
-        if (angles) {
-          q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...angles, 'XYZ'));
-          if (legacy) { q.x = -q.x; q.z = -q.z; }
-        } else {
-          const saved = idle[bone as keyof typeof idle]?.[0] ?? [0, 0, 0, 1];
-          q = new THREE.Quaternion().fromArray(saved);
-          if (!legacy) { q.x = -q.x; q.z = -q.z; }
-        }
-        q.normalize().toArray(values, values.length);
-      }
-      tracks.push(new THREE.QuaternionKeyframeTrack(name, frames.map(f => f.time), values));
-    }
-    if (root) tracks.push(new THREE.VectorKeyframeTrack(`${root.uuid}.position`, frames.map(f => f.time), frames.flatMap(f => [hipRest.x, hipRest.y + (f.drop ?? 0), hipRest.z])));
-    clips[key as MotionKey] = new THREE.AnimationClip(key, frames[frames.length - 1].time, tracks);
+    if (!(key in clips)) clips[key as MotionKey] = poseClip(vrm, key, frames);
   }
   return clips;
+}
+
+/** Turns authored poses into a clip. Bones that a frame leaves out hold their idle pose. */
+export function poseClip(vrm: VRM, key: string, frames: PoseFrame[]): THREE.AnimationClip {
+  const legacy = vrm.meta?.metaVersion === '0';
+  const idle = motionData.clips.idle.rotations;
+  const root = vrm.humanoid.getNormalizedBoneNode('hips');
+  const hipRest = hipRestOf(vrm);
+  const tracks: THREE.KeyframeTrack[] = [];
+  const bones = new Set([...Object.keys(idle), ...frames.flatMap(f => Object.keys(f.pose))]);
+  for (const bone of bones) {
+    const name = trackName(vrm, bone);
+    if (!name) continue;
+    const values: number[] = [];
+    for (const frame of frames) {
+      const turn = frame.pose[bone as VRMHumanBoneName];
+      let q: THREE.Quaternion;
+      if (turn) {
+        q = turn instanceof THREE.Quaternion ? turn.clone() : new THREE.Quaternion().setFromEuler(new THREE.Euler(...turn, 'XYZ'));
+        if (legacy) { q.x = -q.x; q.z = -q.z; }
+      } else {
+        const saved = idle[bone as keyof typeof idle]?.[0] ?? [0, 0, 0, 1];
+        q = new THREE.Quaternion().fromArray(saved);
+        if (!legacy) { q.x = -q.x; q.z = -q.z; }
+      }
+      q.normalize().toArray(values, values.length);
+    }
+    tracks.push(new THREE.QuaternionKeyframeTrack(name, frames.map(f => f.time), values));
+  }
+  if (root) tracks.push(new THREE.VectorKeyframeTrack(`${root.uuid}.position`, frames.map(f => f.time), frames.flatMap(f => [hipRest.x, hipRest.y + (f.drop ?? 0), hipRest.z])));
+  return new THREE.AnimationClip(key, frames[frames.length - 1].time, tracks);
 }
 
 /** Recoil for the bundled knight rig; uses its own rest axes and existing idle. */

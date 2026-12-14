@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getGlowTexture, getSlashTexture } from './toon';
+import type { ProjectileHit } from './archery';
 
 interface SlashArc {
   mesh: THREE.Mesh;
@@ -34,7 +35,8 @@ interface LightningBolt {
 }
 
 export interface ShurikenHitCallback {
-  (pos: THREE.Vector3, damage: number): boolean;
+  /** `hit` describes arrows; plain shurikens leave it out. */
+  (pos: THREE.Vector3, damage: number, hit?: ProjectileHit): boolean;
 }
 
 interface ShurikenProjectile {
@@ -56,7 +58,7 @@ interface EnemyOrb {
   onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean;
 }
 
-export type PopupKind = 'normal' | 'electro' | 'reaction' | 'player-hit';
+export type PopupKind = 'normal' | 'electro' | 'nature' | 'reaction' | 'player-hit';
 
 /** A self-contained animation; `update` returns true when it has finished. */
 export interface TimedEffect {

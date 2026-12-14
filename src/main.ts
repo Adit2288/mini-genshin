@@ -12,7 +12,12 @@ import { VfxSystem } from './vfx';
 import { sound } from './audio';
 import { VILLAIN_ORDER } from './villains';
 import { ULTIMATE_GAIN } from './combat';
-import { HERO_ULTIMATE, ULTIMATES, warmUltimates } from './ultimates';
+import { ULTIMATES, warmUltimates } from './ultimates';
+import { HeroId, HEROES } from './heroes';
+import { loadElfTextures } from './elf';
+import { archeryWarmUp } from './archery';
+import type { ProjectileHit } from './archery';
+import { HeroIntro } from './intro';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
@@ -101,6 +106,47 @@ window.addEventListener('resize', () => {
   composer?.setSize(window.innerWidth, window.innerHeight);
 });
 
+const isHero = (id: string | null): id is HeroId => id !== null && Object.prototype.hasOwnProperty.call(HEROES, id);
+/** `?hero=elowen`, otherwise whoever was played last. */
+let heroId: HeroId = 'vita';
+{
+  const asked = params.get('hero');
+  let last: string | null = null;
+  try { last = localStorage.getItem('cronic.hero'); } catch {}
+  if (isHero(asked)) heroId = asked;
+  else if (isHero(last)) heroId = last;
+}
+
+function showHeroChoice(): void {
+  const row = document.getElementById('hero-cards')!;
+  for (const [id, hero] of Object.entries(HEROES)) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'hero-card';
+    card.innerHTML = `<img src="./heroes/${id}.jpg" alt="" /><span><b>${hero.name}</b>${hero.blurb}</span>`;
+    const mark = () => card.setAttribute('aria-pressed', String(heroId === id));
+    card.addEventListener('click', () => {
+      heroId = id as HeroId;
+      try { localStorage.setItem('cronic.hero', id); } catch {}
+      row.querySelectorAll('.hero-card').forEach((other) => other.setAttribute('aria-pressed', String(other === card)));
+    });
+    mark();
+    row.append(card);
+  }
+}
+
+/** Skill buttons and controls card for the chosen hero. */
+function labelSkills(): void {
+  const hero = HEROES[heroId];
+  document.getElementById('help-basic')!.textContent = hero.basic;
+  for (const [key, skill] of Object.entries(hero.skills)) {
+    const button = document.getElementById(`btn-skill-${key.toLowerCase()}`)!;
+    button.title = `${skill.name} (${key})`;
+    button.querySelector('.skill-icon')!.textContent = skill.icon;
+    document.getElementById(`help-${key.toLowerCase()}`)!.textContent = skill.text;
+  }
+}
+
 /** Map choice. `?map=` or `?villain=` links skip the menu. */
 function chooseMap(): Promise<MapId> {
   const asked = params.get('map');
@@ -113,6 +159,7 @@ function chooseMap(): Promise<MapId> {
     else params.set('quality', 'low');
     location.search = params.toString();
   });
+  showHeroChoice();
   const menu = document.getElementById('map-menu')!;
   const cards = document.getElementById('map-cards')!;
   return new Promise((resolve) => {
@@ -128,23 +175,33 @@ function chooseMap(): Promise<MapId> {
       cards.append(card);
     }
     menu.classList.remove('hidden');
-    (cards.firstElementChild as HTMLElement).focus();
+    (cards.firstElementChild as HTMLElement).focus({ preventScroll: true });
   });
 }
 
-document.getElementById('btn-map')!.addEventListener('click', () => {
-  // Maps are built once per page load, so changing map starts a fresh run.
-  location.search = lowQuality ? '?quality=low' : '';
-});
+/** Maps are built once per page load, so the menu and a restart both load the page anew. */
+function openPage(query: Record<string, string>): void {
+  if (lowQuality) query.quality = 'low';
+  const search = new URLSearchParams(query).toString();
+  location.assign(location.pathname + (search ? `?${search}` : ''));
+}
 
 async function initGame(): Promise<void> {
   // Assets load behind the menu, so choosing a map rarely means waiting.
   const loading = loadAllGameAssets();
+  const elfTextures = loadElfTextures();
   const mapId = await chooseMap();
+  // Counts as the click that lets the browser play sound.
+  sound.unlock();
+  const voice = sound.loadVoice(`./voice/${heroId}.mp3`);
   setActiveMap(mapId);
   const city = mapId === 'windhaven';
   const enka = mapId === 'enkanomiya';
   const assets = await loading;
+  const recording = await voice;
+  assets.hero = heroId;
+  if (heroId === 'elowen') assets.elfTextures = await elfTextures;
+  labelSkills();
   loadingBanner.classList.add('hidden');
 
   const world = buildWorld(scene, assets.worldPack, lowQuality);
@@ -193,10 +250,11 @@ async function initGame(): Promise<void> {
 
   const castUltimate = (): void => {
     const target = enemyMgr.getEnemyById(lockedEnemyId)?.position ?? enemyMgr.findNextLockTarget(player.position, null)?.position;
-    if (player.triggerUltimate(vfx, target)) showUltimateCard(HERO_ULTIMATE.name, '', HERO_ULTIMATE.color);
+    if (player.triggerUltimate(vfx, target)) showUltimateCard(player.hero.ultimate.name, '', player.hero.ultimate.color);
   };
 
   const endWarmUp = warmUltimates(scene, player.position);
+  const warmArrows = player.hero.ranged ? archeryWarmUp(scene, player.position) : [];
   let warmUpFrames = 3;
 
   const registerComboHit = (): void => {
@@ -204,14 +262,16 @@ async function initGame(): Promise<void> {
     comboTimer = 2.6;
   };
 
-  const onShurikenHit = (pos: THREE.Vector3, dmg: number) => {
-    const hit = enemyMgr.checkProjectileHit(pos, dmg, vfx);
+  const onShurikenHit = (pos: THREE.Vector3, dmg: number, arrow?: ProjectileHit) => {
+    const hit = enemyMgr.checkProjectileHit(pos, dmg, vfx, arrow);
     if (hit) {
       registerComboHit();
-      player.gainUltimate(ULTIMATE_GAIN.shuriken);
+      player.gainUltimate(arrow ? (arrow.heavy ? 6 : 4) : ULTIMATE_GAIN.shuriken);
+      if (arrow?.heavy) shakeIntensity = Math.max(shakeIntensity, 0.1);
     }
     return hit;
   };
+  player.onArrow = onShurikenHit;
 
   let camYaw = city || enka ? 0 : 0.12;
   let camPitch = city ? 0.105 : enka ? -0.055 : 0.26;
@@ -232,6 +292,9 @@ async function initGame(): Promise<void> {
     }
   }
   lake.closePath();
+
+  const entrance = !params.has('nohud') && !params.has('nointro') && assets.heroVrm;
+  let intro = entrance ? new HeroIntro(player, vfx, recording, (strength) => { shakeIntensity = Math.max(shakeIntensity, strength); }) : null;
 
   const keys = new Set<string>();
   const moveVec = new THREE.Vector3();
@@ -265,25 +328,81 @@ async function initGame(): Promise<void> {
     const target = enemyMgr.getEnemyById(lockedEnemyId);
     if (!target) {
       lockedEnemyId = null;
+      // An archer shoots at whoever is in the middle of the view.
+      const seen = player.hero.ranged ? enemyMgr.findAimTarget(player.position, camYaw + Math.PI) : null;
+      if (seen) return seen.position;
       return new THREE.Vector3(player.position.x - 12 * Math.sin(camYaw),
         player.position.y, player.position.z - 12 * Math.cos(camYaw));
     }
     return target.position;
   }
 
+  const pauseMenuEl = document.getElementById('pause-menu')!;
+  const pauseSoundEl = document.getElementById('pause-sound')!;
+  let paused = false;
+  let pausedAt = 0;
+  function pause(): void {
+    if (paused || intro) return;
+    paused = true;
+    pausedAt = performance.now();
+    keys.clear();
+    dragButton = -1;
+    if (captured()) document.exitPointerLock();
+    pauseMenuEl.classList.remove('hidden');
+    document.getElementById('pause-resume')!.focus();
+  }
+  function resume(): void {
+    if (!paused) return;
+    paused = false;
+    pauseMenuEl.classList.add('hidden');
+    (document.activeElement as HTMLElement | null)?.blur();
+    // Browsers refuse this for a moment after Esc. Then a click in the world does it.
+    if (!fallback) void capture(true);
+  }
+  document.getElementById('btn-menu')!.addEventListener('click', pause);
+  document.getElementById('pause-resume')!.addEventListener('click', resume);
+  document.getElementById('pause-home')!.addEventListener('click', () => openPage({}));
+  document.getElementById('pause-restart')!.addEventListener('click', () => openPage({
+    map: mapId, hero: heroId, nointro: '', ...(firstVillain ? { villain: firstVillain } : {}),
+  }));
+  document.getElementById('pause-controls')!.addEventListener('click', () => {
+    helpCardEl.classList.remove('hidden');
+    resume();
+  });
+  pauseSoundEl.addEventListener('click', toggleMute);
+
   function toggleMute(): void {
     const muted = sound.toggleMute();
     btnMuteEl.textContent = muted ? '🔇' : '🔊';
+    pauseSoundEl.textContent = `Sound: ${muted ? 'off' : 'on'}`;
   }
 
   window.addEventListener('keydown', (e) => {
     sound.unlock();
     const code = e.code;
+    if (paused) {
+      // The Esc that released the mouse may arrive here as well.
+      if (code === 'Escape' && !e.repeat && performance.now() - pausedAt > 250) resume();
+      else if (code === 'KeyM' && !e.repeat) toggleMute();
+      return;
+    }
     keys.add(code);
     if (code === 'Tab' || code === 'Space') e.preventDefault();
     if (e.repeat) return;
+    if (intro && code !== 'KeyM') {
+      // Not for volume, screenshots and the like.
+      if (/^(Key|Digit|Arrow|Space|Enter|Escape|Tab|Shift)/.test(code) && !e.ctrlKey && !e.altKey && !e.metaKey) intro.skip();
+      return;
+    }
+    if (code === 'Escape') {
+      pause();
+      return;
+    }
     if (code === 'KeyC') {
-      if (captured()) document.exitPointerLock();
+      if (captured()) {
+        freeing = true;
+        document.exitPointerLock();
+      }
       else capture();
       return;
     }
@@ -306,7 +425,7 @@ async function initGame(): Promise<void> {
     } else if (code === 'KeyR') {
       player.triggerStorm(vfx, onShurikenHit);
     } else if (code === 'KeyQ') {
-      if (player.triggerBurstQ()) shakeIntensity = 0.28;
+      if (player.triggerBurstQ(aimPoint()) && !player.hero.ranged) shakeIntensity = 0.28;
     } else if (code === 'KeyX') {
       castUltimate();
     } else if (code === 'KeyF') {
@@ -340,18 +459,27 @@ async function initGame(): Promise<void> {
   let fallback = !canvas.requestPointerLock;
   let pending = false;
   let firstDelta = false;
+  /** The mouse is being released with C, to use the buttons without pausing. */
+  let freeing = false;
+  let quiet = false;
   function dragHint() {
     pending = false;
+    if (quiet) {
+      hint('Click to steer  ·  Esc for menu');
+      return;
+    }
     fallback = true;
     hint('Drag to turn  ·  Tap to attack  ·  C retries mouse look');
   }
-  async function capture() {
+  /** `gently`: a refusal is expected, and does not mean that the browser cannot do it. */
+  async function capture(gently = false) {
     if (captured() || pending) return;
+    quiet = gently;
     pending = true;
     try { await canvas.requestPointerLock(); } catch { dragHint(); }
   }
   if (fallback) dragHint();
-  else hint('Click to steer  ·  Esc for cursor  ·  H for controls', 7000);
+  else hint('Click to steer  ·  Esc for menu  ·  H for controls', 7000);
   document.addEventListener('pointerlockerror', dragHint);
   document.addEventListener('pointerlockchange', () => {
     pending = false;
@@ -359,17 +487,25 @@ async function initGame(): Promise<void> {
     if (captured()) {
       firstDelta = true;
       fallback = false;
-      hint('Move mouse to turn  ·  Click to attack  ·  Esc for cursor', 2800);
+      hint('Move mouse to turn  ·  Click to attack  ·  Esc for menu', 2800);
     } else {
       keys.clear();
       lockedEnemyId = null;
       hint('Click to steer  ·  Right-drag to look around');
+      // Esc releases the mouse before the game hears of it.
+      if (!freeing) pause();
+      freeing = false;
     }
   });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('mousedown', e => {
     sound.unlock();
     e.preventDefault();
+    if (intro) {
+      intro.skip();
+      if (e.button === 0 && !captured() && !fallback) void capture();
+      return;
+    }
     if (e.button === 1) {
       manualTurn = 0;
       lockedEnemyId = lockedEnemyId === null
@@ -443,7 +579,7 @@ async function initGame(): Promise<void> {
   );
   document.getElementById('btn-skill-r')!.addEventListener('click', () => player.triggerStorm(vfx, onShurikenHit));
   document.getElementById('btn-skill-q')!.addEventListener('click', () => {
-    if (player.triggerBurstQ()) shakeIntensity = 0.28;
+    if (player.triggerBurstQ(aimPoint()) && !player.hero.ranged) shakeIntensity = 0.28;
   });
   btnUltimateEl.addEventListener('click', castUltimate);
   document.getElementById('btn-skill-dash')!.addEventListener('click', () => {
@@ -661,6 +797,10 @@ async function initGame(): Promise<void> {
     const frameTime = (now - lastTime) / 1000;
     const rawDt = Math.min(0.05, frameTime);
     lastTime = now;
+    if (paused) {
+      if (composer) composer.render(); else renderer.render(scene, camera);
+      return;
+    }
 
     fpsFrames++;
     fpsTimer += frameTime;
@@ -699,14 +839,15 @@ async function initGame(): Promise<void> {
     const moveInput = computeCameraRelativeMove();
     // Let the player look around before the first patrol advances.
     if (!enteredCombat && (moveInput.lengthSq() || player.combatActive)) enteredCombat = true;
+    intro?.perform(dt);
     const hitEvent = player.update(dt, moveInput, world.obstacles, vfx);
     if (hitEvent) {
       const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
       if (landed > 0) {
         registerComboHit();
-        player.gainUltimate(ULTIMATE_GAIN[hitEvent.kind]);
-        hitStopTimer = hitEvent.kind === 'ultimate' ? (hitEvent.pinning ? 0 : 0.1) : hitEvent.kind === 'burstQ' ? 0.055 : 0.032;
-        shakeIntensity = Math.max(shakeIntensity, hitEvent.kind === 'burstQ' ? 0.24 : 0.11);
+        player.gainUltimate(hitEvent.light ? 2 : ULTIMATE_GAIN[hitEvent.kind]);
+        if (!hitEvent.light) hitStopTimer = hitEvent.kind === 'ultimate' ? (hitEvent.pinning ? 0 : 0.1) : hitEvent.kind === 'burstQ' ? 0.055 : 0.032;
+        shakeIntensity = Math.max(shakeIntensity, hitEvent.light ? 0.06 : hitEvent.kind === 'burstQ' ? 0.24 : 0.11);
       }
       if (hitEvent.kind === 'ultimate') shakeIntensity = Math.max(shakeIntensity, hitEvent.pinning ? 0.2 : 1);
     }
@@ -723,7 +864,7 @@ async function initGame(): Promise<void> {
     }
 
     // Dim the world and step back, so that ultimates and their warnings read clearly.
-    const casting = player.isCastingUltimate || enemyMgr.villainCasting;
+    const casting = player.isCastingUltimate || enemyMgr.villainCasting || (intro?.dark ?? false);
     ultimateMood = THREE.MathUtils.damp(ultimateMood, casting ? 1 : 0, casting ? 4 : 2.5, dt);
     renderer.toneMappingExposure = EXPOSURE * (1 - 0.42 * ultimateMood);
     const viewPitch = Math.max(camPitch, THREE.MathUtils.lerp(camPitch, enka ? 0.16 : 0.4, ultimateMood));
@@ -770,14 +911,22 @@ async function initGame(): Promise<void> {
     const viewDistance = Math.max(0.01, Math.hypot(eye.x-targetLookAt.x, eye.z-targetLookAt.z));
     targetLookAt.y += (Math.tan(orbitPitch) - Math.tan(viewPitch)) * viewDistance;
     camera.lookAt(targetLookAt);
+    if (intro) {
+      if (intro.film(camera, targetLookAt)) intro = null;
+      else if (shakeIntensity > 0) camera.position.y += (Math.random() - 0.5) * shakeIntensity * 0.5;
+    }
 
-    enemyMgr.update(enteredCombat ? dt : 0, player, camera, vfx);
+    enemyMgr.update(enteredCombat && !intro ? dt : 0, player, camera, vfx);
     enemyMgr.resolveCollisions(player, world.obstacles);
     vfx.update(dt, camera);
     updateHud();
 
     if (composer) composer.render(); else renderer.render(scene, camera);
-    if (warmUpFrames > 0 && --warmUpFrames === 0) endWarmUp();
+    if (warmUpFrames > 0 && --warmUpFrames === 0) {
+      endWarmUp();
+      // Hidden rather than disposed, so their compiled shaders stay ready.
+      warmArrows.forEach((object) => { object.visible = false; });
+    }
   }
 
   requestAnimationFrame(animate);
