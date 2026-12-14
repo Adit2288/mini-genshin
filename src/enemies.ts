@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { RetargetedVrmClips } from './retarget';
@@ -9,7 +8,8 @@ type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
 import { getActiveMap, getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
-import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
+import { VfxSystem } from './vfx';
+import { buildSlime, buildWarden, Slime } from './minions';
 import { sound } from './audio';
 import { castUltimate, Effect, Stage, UltimateId, ULTIMATES } from './ultimates';
 import { Costume, dressVillain, VILLAINS, VillainDef, villainForWave, VillainId } from './villains';
@@ -77,7 +77,7 @@ export interface Enemy {
   costume?: Costume;
 
   telegraphRing?: THREE.Mesh;
-  slimeMat?: THREE.ShaderMaterial;
+  slime?: Slime;
   vrm?: VRM;
   mixer?: THREE.AnimationMixer;
   actions?: Partial<Record<EnemyMotion, THREE.AnimationAction>>;
@@ -265,27 +265,10 @@ export class EnemyManager {
     const visualRoot = new THREE.Group();
     group.add(visualRoot);
 
-    const slimeMat = createFresnelSlimeMaterial();
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.76, 20, 16), slimeMat);
-    body.position.y = 0.64;
-    body.scale.set(1.08, 0.86, 1.08);
-    visualRoot.add(body);
+    const slime = buildSlime();
+    visualRoot.add(slime.object);
 
-    const core = new THREE.Mesh(
-      new THREE.SphereGeometry(0.36, 12, 12),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.8, 1.5, 2.0) })
-    );
-    core.position.y = 0.62;
-    visualRoot.add(core);
-
-    const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.7, 2.0) });
-    const eyeL = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.1, 4, 6), eyeMat);
-    eyeL.position.set(-0.22, 0.72, 0.66);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = 0.22;
-    visualRoot.add(eyeL, eyeR);
-
-    const teleRing = this.createTelegraphRing(0.85, 1.15, 0x38bdf8);
+    const teleRing = this.createTelegraphRing(1.1, 1.35, 0x38bdf8);
     group.add(teleRing);
 
     this.scene.add(group);
@@ -311,7 +294,7 @@ export class EnemyManager {
       attackCooldown: 1.4,
       lungeDir: new THREE.Vector3(0, 0, 1),
       telegraphRing: teleRing,
-      slimeMat,
+      slime,
       hpBarEl: null!,
       hpFillEl: null!,
       auraBadgeEl: null!,
@@ -333,62 +316,7 @@ export class EnemyManager {
     let actions: Partial<Record<EnemyMotion, THREE.AnimationAction>> | undefined;
 
     if (this.assets.animSource && this.assets.animSource.clips.length > 0) {
-      const knight = SkeletonUtils.clone(this.assets.animSource.root);
-      knight.scale.set(0.83, 0.71, 0.80);
-      knight.traverse((child) => {
-        const mesh = child as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          const darkMats = mats.map((m) => {
-            const c = m.clone() as THREE.MeshStandardMaterial;
-            if (c.name === 'Armor') {
-              c.color.setHex(0x526777);
-              c.metalness = 0.24;
-              c.roughness = 0.58;
-            }
-            c.emissive = new THREE.Color(0x431407);
-            c.emissiveIntensity = 0.25;
-            return c;
-          });
-          mesh.material = Array.isArray(mesh.material) ? darkMats : darkMats[0];
-        }
-      });
-
-      // Riveted shoulder plates follow the animated shoulder bones.
-      const steel = new THREE.MeshStandardMaterial({ color: 0x677b85, roughness: 0.65, metalness: 0.2 });
-      const brass = new THREE.MeshStandardMaterial({ color: 0xbb8658, roughness: 0.6 });
-      for (const name of ['UpperArmL', 'UpperArmR']) {
-        const arm = knight.getObjectByName(name);
-        if (!arm) continue;
-        const plate = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0044, 1), steel);
-        plate.scale.set(1.12, 0.86, 1.05);
-        const band = new THREE.Mesh(new THREE.TorusGeometry(0.0038, 0.00045, 5, 12), brass);
-        plate.add(band);
-        arm.add(plate);
-      }
-      const helm = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0041, 1), steel);
-      helm.scale.set(0.99, 1.18, 1.03);
-      const brow = new THREE.Mesh(new THREE.TorusGeometry(0.00395, 0.00048, 5, 14), brass);
-      brow.rotation.x = Math.PI / 2;
-      helm.add(brow);
-      knight.getObjectByName('Head')?.add(helm);
-      const breastplate = new THREE.Mesh(new THREE.IcosahedronGeometry(0.0062, 1), steel);
-      breastplate.scale.set(1.46, 1.16, 0.82);
-      knight.getObjectByName('Torso')?.add(breastplate);
-      const handR =
-        knight.getObjectByName('PalmR') ??
-        knight.getObjectByName('Palm.R') ??
-        knight.getObjectByName('MiddleHandR');
-      if (handR && this.assets.hammerTemplate) {
-        const hammer = this.assets.hammerTemplate.clone();
-        hammer.scale.setScalar(0.016);
-        hammer.rotation.set(Math.PI * 0.5, 0, 0);
-        hammer.position.set(0, 0.002, 0);
-        handR.add(hammer);
-      }
-
+      const knight = buildWarden(this.assets.animSource.root);
       visualRoot.add(knight);
 
       mixer = new THREE.AnimationMixer(knight);
@@ -1078,10 +1006,7 @@ export class EnemyManager {
       }
 
       if (e.hitFlash > 0) e.hitFlash -= dt;
-      if (e.slimeMat) {
-        e.slimeMat.uniforms.uTime.value = this.animTime;
-        e.slimeMat.uniforms.uFlash.value = Math.max(0, e.hitFlash * 5);
-      }
+      e.slime?.update(this.animTime, THREE.MathUtils.clamp(e.hitFlash * 5, 0, 1), e.state === 'windup' || e.state === 'lunge' || e.state === 'ultimate');
       e.attackCooldown = Math.max(0, e.attackCooldown - dt);
       if (e.type !== 'boss' || e.phase2Triggered) e.ultimateTimer = Math.max(0, e.ultimateTimer - dt);
 
@@ -1197,7 +1122,7 @@ export class EnemyManager {
       }
 
       const headWorld = e.position.clone();
-      headWorld.y += e.type === 'boss' ? (e.villain?.signature ? 3.15 : 2.55) : e.type === 'hammer' ? 2.35 : 1.45;
+      headWorld.y += e.type === 'boss' ? (e.villain?.signature ? 3.15 : 2.55) : e.type === 'hammer' ? 3.2 : 1.75;
       this.projVec.copy(headWorld).project(camera);
       if (this.projVec.z > 1 || dist > 38) {
         e.hpBarEl.style.display = 'none';

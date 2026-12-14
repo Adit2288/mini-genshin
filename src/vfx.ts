@@ -72,51 +72,6 @@ interface DamagePopup {
   riseSpeed: number;
 }
 
-/**
- * Custom Fresnel rim-glow shader for Hydro Slimes (translucent blue-purple jelly).
- */
-export function createFresnelSlimeMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: {
-      uTime: { value: 0 },
-      uInnerColor: { value: new THREE.Color(0x0284c7) },
-      uRimColor: { value: new THREE.Color(0.95, 0.72, 1.85) }, // HDR boost for Bloom
-      uFlash: { value: 0 },
-    },
-    vertexShader: `
-      uniform float uTime;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec3 p = position;
-        p.y += sin(uTime * 6.0 + p.x * 4.0 + p.z * 4.0) * 0.035;
-        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-        vNormalView = normalize(normalMatrix * normal);
-        vViewPos = -mvPos.xyz;
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uInnerColor;
-      uniform vec3 uRimColor;
-      uniform float uFlash;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vec3 N = normalize(vNormalView);
-        vec3 V = normalize(vViewPos);
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3);
-        vec3 col = mix(uInnerColor, uRimColor, fresnel);
-        col = mix(col, vec3(1.8, 1.8, 2.0), uFlash);
-        float alpha = mix(0.46, 0.94, fresnel);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  });
-}
-
 export class VfxSystem {
   private scene: THREE.Scene;
   private uiLayer: HTMLElement;

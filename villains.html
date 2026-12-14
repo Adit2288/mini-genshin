@@ -21,6 +21,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { loadVrmFromUrl } from './src/assets.ts';
 import { buildCharacterClips } from './src/characterMotions.ts';
 import { VILLAINS, dressVillain } from './src/villains.ts';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { buildSlime, buildWarden } from './src/minions.ts';
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.querySelector('#view'), antialias: true, preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -51,21 +53,38 @@ vrm.scene.add(vrm.humanoid.normalizedHumanBonesRoot);
 scene.add(vrm.scene);
 const mixer = new THREE.AnimationMixer(vrm.humanoid.normalizedHumanBonesRoot);
 const clips = buildCharacterClips(vrm);
-let costume, frozen = false;
+const pack = await new GLTFLoader().loadAsync('./assets/anims-humanoid.glb');
+const warden = buildWarden(pack.scene);
+const wardenMixer = new THREE.AnimationMixer(warden);
+const slime = buildSlime();
+warden.visible = slime.object.visible = false;
+scene.add(warden, slime.object);
+const WARDEN_CLIPS = { idle: 'Idle_swordRight', run: 'Run_swordRight', combo2: 'Run_swordAttack', combo3: 'swordAttackJump' };
+let costume, frozen = false, clock2 = 0;
 const play = (name, time) => {
   mixer.stopAllAction();
   mixer.clipAction(clips[name]).reset().play();
   if (time !== undefined) mixer.setTime(time);
+  wardenMixer.stopAllAction();
+  const clip = pack.animations.find((a) => a.name.endsWith('|' + (WARDEN_CLIPS[name] ?? 'Idle_swordRight')));
+  wardenMixer.clipAction(clip).reset().play();
+  if (time !== undefined) wardenMixer.setTime(time);
 };
 const draw = (dt) => {
   mixer.update(dt);
+  wardenMixer.update(dt);
+  slime.update(clock2 += dt, 0, slime.angry);
   vrm.update(dt);
   costume?.update(dt);
   controls.update();
   renderer.render(scene, camera);
 };
 const show = (id) => {
-  costume = dressVillain(vrm, id);
+  vrm.scene.visible = id in VILLAINS;
+  warden.visible = id === 'warden';
+  slime.object.visible = id === 'slime' || id === 'angry';
+  slime.angry = id === 'angry';
+  if (id in VILLAINS) costume = dressVillain(vrm, id);
   document.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === id));
 };
 const nav = document.querySelector('#nav');
@@ -77,6 +96,8 @@ const button = (label, fn, v) => {
   nav.append(b);
 };
 for (const [id, v] of Object.entries(VILLAINS)) button(v.name, () => show(id), id);
+button('GATE WARDEN', () => show('warden'), 'warden');
+button('HYDRO SLIME', () => show('slime'), 'slime');
 for (const clip of ['idle', 'guard', 'run', 'combo2', 'combo3']) button(clip, () => play(clip));
 
 play('idle');

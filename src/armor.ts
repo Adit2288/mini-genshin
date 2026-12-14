@@ -14,7 +14,7 @@ export type V3 = [number, number, number];
 const DEG = Math.PI / 180;
 
 /** Bake one colour (or a gradient over the `t` attribute) into a geometry. Shapes painted already keep their colours. */
-function paint(geo: THREE.BufferGeometry, from: number, to = from, boost = 1): THREE.BufferGeometry {
+export function paint(geo: THREE.BufferGeometry, from: number, to = from, boost = 1): THREE.BufferGeometry {
   const flat = geo.index ? geo.toNonIndexed() : geo;
   const count = flat.attributes.position.count;
   const a = new THREE.Color(from).multiplyScalar(boost);
