@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { HumanoidAnimSource } from './retarget';
+import type { HeroId } from './heroes';
+import type { ElfTextures } from './elf';
 
 export interface WorldAssetPack {
   trees: THREE.Object3D[];
@@ -17,6 +19,9 @@ export interface WorldAssetPack {
 
 export interface LoadedGameAssets {
   heroVrm: VRM | null;
+  /** Who the hero is dressed as. Vita when left out. */
+  hero?: HeroId;
+  elfTextures?: ElfTextures | null;
   ultimateMonsterVrm: VRM | null;
   animSource: HumanoidAnimSource | null;
   katanaTemplate: THREE.Object3D | null;

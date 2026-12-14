@@ -53,8 +53,8 @@ export interface Caster {
   visualRoot: THREE.Object3D;
 }
 
-const surfaceY = (x: number, z: number) => Math.max(getGroundHeight(x, z), WATER_LEVEL + 0.05);
-const clamp01 = (v: number) => THREE.MathUtils.clamp(v, 0, 1);
+export const surfaceY = (x: number, z: number) => Math.max(getGroundHeight(x, z), WATER_LEVEL + 0.05);
+export const clamp01 = (v: number) => THREE.MathUtils.clamp(v, 0, 1);
 
 // ---------------------------------------------------------------------------
 // Building blocks. All motion is done with uniforms and transforms, because
@@ -108,7 +108,7 @@ const FIELD_FRAGMENT = `
 `;
 
 /** A disc that follows the terrain: warning circle, travelling waves and safe spots. */
-class GroundField {
+export class GroundField {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly u;
 
@@ -150,7 +150,7 @@ class GroundField {
 }
 
 /** Open cylinder that fades towards the top: light pillars and meteor tails. */
-function beam(radiusTop: number, radiusBottom: number, height: number, color: number, strength = 1): THREE.Mesh<THREE.CylinderGeometry, THREE.ShaderMaterial> {
+export function beam(radiusTop: number, radiusBottom: number, height: number, color: number, strength = 1): THREE.Mesh<THREE.CylinderGeometry, THREE.ShaderMaterial> {
   const geo = new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 24, 1, true).translate(0, height / 2, 0);
   return new THREE.Mesh(geo, new THREE.ShaderMaterial({
     uniforms: { uColor: { value: new THREE.Color(color).multiplyScalar(1.5) }, uOpacity: { value: strength } },
@@ -203,7 +203,7 @@ function spikeField(points: { x: number; z: number; size: number }[], origin: TH
 }
 
 /** Thick lightning bolt. */
-function lightning(from: THREE.Vector3, to: THREE.Vector3, color: number): THREE.Mesh {
+export function lightning(from: THREE.Vector3, to: THREE.Vector3, color: number): THREE.Mesh {
   const points: THREE.Vector3[] = [];
   for (let i = 0; i <= 7; i++) {
     const p = new THREE.Vector3().lerpVectors(from, to, i / 7);
@@ -240,7 +240,7 @@ export abstract class Effect {
     object.traverse((child) => {
       const mesh = child as THREE.Mesh;
       // Cloned models share their geometry with the original.
-      if (!mesh.isMesh || mesh.userData.shared) return;
+      if (!(mesh.isMesh || (child as THREE.Points).isPoints) || mesh.userData.shared) return;
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
       (mesh as THREE.InstancedMesh).isInstancedMesh && (mesh as THREE.InstancedMesh).dispose();

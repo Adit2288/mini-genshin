@@ -3,6 +3,11 @@ import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { buildCharacterClips, LOOPING_MOTIONS, MotionKey } from './characterMotions';
 import { Heavenfall, HERO_ULTIMATE } from './ultimates';
+import { HeroId, HEROES } from './heroes';
+import { Bow, dressElf, ElfCostume } from './elf';
+import { ArrowFlight, ArrowRain, ArrowTraits, Grove, Worldtree } from './archery';
+import { BowMotion, buildBowClips, GRIP } from './bowMotions';
+import { buildIntroClips } from './intro';
 import { ATTACKS, approach, canCancel, DASH_DURATION, INPUT_BUFFER } from './combat';
 import type { AttackKind } from './combat';
 export type { AttackKind } from './combat';
@@ -19,32 +24,52 @@ export interface ActiveHitEvent {
   range: number;
   arcCos: number;
   damage: number;
-  element: 'physical' | 'electro';
+  element: 'physical' | 'electro' | 'nature';
   /** Set on the lightning before the final blow: hits without throwing the target. */
   pinning?: boolean;
+  /** One of many small hits: little recoil, no pause and less ultimate charge. */
+  light?: boolean;
+  /** Seconds that the targets are held in place. */
+  root?: number;
 }
 
-type ClipKey = MotionKey;
+type ClipKey = MotionKey | BowMotion | 'crouch' | 'poise' | 'greet';
+
+/** What an entrance controls while it plays. */
+export interface StageDirections {
+  /** Height above the ground. */
+  lift: number;
+  hidden: boolean;
+  /** The bowstring follows her hand. */
+  draw: boolean;
+  /** 0 to 1. */
+  mouth: number;
+  smile: number;
+}
 
 export class PlayerController {
   readonly group = new THREE.Group();
   readonly position = this.group.position;
 
-  hp = 3600;
-  maxHp = 3600;
+  readonly heroId: HeroId;
+  readonly hero;
+  /** Called by arrows to find out what they hit. */
+  onArrow: ShurikenHitCallback = () => false;
+  hp: number;
+  maxHp: number;
   stamina = 100;
   maxStamina = 100;
   gliding = false;
 
   cdStorm = 0;
   cdSkillE = 0;
-  readonly maxCdSkillE = 2.8;
+  readonly maxCdSkillE: number;
   cdBurstQ = 0;
-  readonly maxCdBurstQ = 6.5;
+  readonly maxCdBurstQ: number;
   cdDash = 0;
   readonly maxCdDash = 1.0;
   cdShuriken = 0;
-  readonly maxCdShuriken = 0.65;
+  readonly maxCdShuriken: number;
   /** 0 to 100. Landing attacks fills it. */
   ultimateCharge = 0;
 
@@ -87,6 +112,7 @@ export class PlayerController {
   }
 
   private cancelAttack(): void {
+    this.bow?.release();
     this.actionKind = 'none';
     this.actionTimer = 0;
     this.queuedCombo = false;
@@ -122,7 +148,28 @@ export class PlayerController {
   private dashDir = new THREE.Vector3();
   private pendingShurikenCallback: ShurikenHitCallback | null = null;
 
+  // Archer only
+  private bow: Bow | null = null;
+  private bowSocket = new THREE.Group();
+  private nockPoint = new THREE.Object3D();
+  private gripPose: [THREE.Object3D, THREE.Quaternion][] = [];
+  private costume: ElfCostume | null = null;
+  /** Follows the target while the string is drawn. */
+  private aim: THREE.Vector3 | null = null;
+  private delayedHits: ActiveHitEvent[] = [];
+
+  /** Set during the entrance, which then moves the hero instead of the player. */
+  stage: StageDirections | null = null;
+  private regrowth = 0;
+
   constructor(scene: THREE.Scene, assets: LoadedGameAssets) {
+    this.heroId = assets.hero ?? 'vita';
+    this.hero = HEROES[this.heroId];
+    this.hp = this.maxHp = this.hero.hp;
+    this.maxCdSkillE = this.hero.cooldowns.skillE;
+    this.maxCdBurstQ = this.hero.cooldowns.burstQ;
+    this.maxCdShuriken = this.hero.cooldowns.shuriken;
+    if (this.hero.ranged) this.bow = new Bow();
     this.katanaTemplate = assets.katanaTemplate;
     this.shurikenTemplate = assets.shurikenTemplate;
 
@@ -132,6 +179,7 @@ export class PlayerController {
     this.group.add(this.gliderMesh);
 
     if (assets.heroVrm) {
+      if (this.hero.ranged) this.costume = dressElf(assets.heroVrm, assets.elfTextures ?? null);
       this.setHeroVrm(assets.heroVrm);
     }
 
@@ -146,6 +194,10 @@ export class PlayerController {
     if (this.vrm) {
       this.mixer?.stopAllAction();
       this.weaponSocket.removeFromParent();
+      this.bowSocket.removeFromParent();
+      // A custom avatar brings its own clothes.
+      this.costume?.dispose();
+      this.costume = null;
       this.group.remove(this.vrm.scene);
     }
     this.vrm = vrm;
@@ -166,7 +218,8 @@ export class PlayerController {
       this.attachedKatana.parent.remove(this.attachedKatana);
     }
     const rightHand = vrm.humanoid.getNormalizedBoneNode('rightHand');
-    if (rightHand) {
+    if (this.bow) this.equipBow(vrm, this.bow);
+    else if (rightHand) {
       this.attachedKatana = this.createKatanaMesh();
       // A separate socket makes grip correction independent of animation tracks.
       this.weaponSocket = new THREE.Group();
@@ -183,10 +236,10 @@ export class PlayerController {
     this.currentClipKey = null;
 
     {
-      const clips = buildCharacterClips(vrm);
+      const clips: Partial<Record<ClipKey, THREE.AnimationClip>> = { ...buildCharacterClips(vrm), ...(this.bow ? buildBowClips(vrm) : {}), ...buildIntroClips(vrm) };
       (Object.keys(clips) as ClipKey[]).forEach((key) => {
-        const action = this.mixer!.clipAction(clips[key]);
-        if (!LOOPING_MOTIONS.has(key)) {
+        const action = this.mixer!.clipAction(clips[key]!);
+        if (!LOOPING_MOTIONS.has(key as MotionKey)) {
           action.setLoop(THREE.LoopOnce, 1);
           action.clampWhenFinished = true;
         }
@@ -194,6 +247,91 @@ export class PlayerController {
       });
       this.playClip('idle', 0);
     }
+  }
+
+  /** The bow sits in the left fist; the string follows a point at the right fingertips. */
+  private equipBow(vrm: VRM, bow: Bow): void {
+    const left = vrm.humanoid.getNormalizedBoneNode('leftHand');
+    const right = vrm.humanoid.getNormalizedBoneNode('rightHand');
+    // Hand axes of VRM0 avatars face the other way.
+    const legacy = vrm.meta?.metaVersion === '0';
+    const flip = legacy ? -1 : 1;
+    this.bowSocket = new THREE.Group();
+    this.bowSocket.rotation.y = legacy ? Math.PI : 0;
+    bow.object.position.set(0.075, -0.028, 0);
+    // With the arm stretched out and the thumb up, the limbs stand upright and the arrow points along the arm.
+    bow.object.setRotationFromMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0)));
+    bow.object.scale.setScalar(0.92);
+    this.bowSocket.add(bow.object);
+    left?.add(this.bowSocket);
+    this.nockPoint.position.set(-0.085 * flip, -0.02, 0);
+    right?.add(this.nockPoint);
+    this.gripPose = [];
+    for (const [bone, turn] of Object.entries(GRIP)) {
+      const node = vrm.humanoid.getNormalizedBoneNode(bone as keyof typeof GRIP);
+      if (!node || !Array.isArray(turn)) continue;
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...turn));
+      this.gripPose.push([node, legacy ? new THREE.Quaternion(-q.x, q.y, -q.z, q.w) : q]);
+    }
+  }
+
+  /** Keep the fist closed round the bow, turn to the target, and pull the string. */
+  private updateBow(dt: number): void {
+    if (!this.bow) return;
+    for (const [node, turn] of this.gripPose) node.quaternion.copy(turn);
+    const draw = this.stage ? (this.stage.draw ? [0, 1] : undefined) : this.actionKind === 'none' ? undefined : this.hero.attacks[this.actionKind].draw;
+    const progress = this.actionTimer / Math.max(0.01, this.actionDuration);
+    if (draw && progress >= draw[0] && progress < draw[1]) {
+      if (!this.bow.drawn) sound.playDraw();
+      this.group.updateMatrixWorld(true);
+      this.bow.draw(this.nockPoint.getWorldPosition(new THREE.Vector3()));
+    } else this.bow.release();
+    this.bow.update(dt);
+  }
+
+  /** Where arrows leave the bow. */
+  muzzle(): THREE.Vector3 {
+    this.group.updateMatrixWorld(true);
+    return this.bow && this.vrm ? this.bow.object.getWorldPosition(new THREE.Vector3()) : this.position.clone().setY(this.position.y + 1.35);
+  }
+
+  /** `spread` turns the shot sideways, in radians. */
+  private loose(vfx: VfxSystem, damage: number, traits: ArrowTraits = {}, spread = 0): void {
+    const from = this.muzzle();
+    const target = this.aim;
+    const direction = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
+    if (target) {
+      const to = target.clone().setY(target.y + 0.85).sub(from);
+      const flat = Math.hypot(to.x, to.z);
+      // Only the height comes from the target, so that the arrow always leaves along the bow.
+      if (flat > 0.6) direction.y = THREE.MathUtils.clamp(to.y / flat, -0.9, 0.9);
+    }
+    direction.applyAxisAngle(new THREE.Vector3(0, 1, 0), spread);
+    vfx.addEffect((scene) => new ArrowFlight(scene, from, direction, spread ? null : target, damage, traits, this.onArrow, vfx));
+  }
+
+  private shoot(vfx: VfxSystem): void {
+    const { damage, range } = this.hero.attacks[this.actionKind as AttackKind];
+    sound.playBow(this.actionKind === 'combo3' ? 1.3 : 1);
+    vfx.spawnParticles(this.muzzle(), 0x9dffb4, 4, 2.5);
+    if (this.actionKind === 'combo3') this.loose(vfx, damage, { pierce: true, heavy: true });
+    else if (this.actionKind === 'shuriken') this.loose(vfx, damage, { root: 2.6 });
+    else if (this.actionKind === 'skillE') for (const angle of [-0.32, -0.16, 0, 0.16, 0.32]) this.loose(vfx, damage, {}, angle);
+    else if (this.actionKind === 'burstQ') {
+      const center = this.areaAhead(this.aim, 22, 8);
+      vfx.addEffect((scene) => new ArrowRain(scene, center, range, (wave) => {
+        this.delayedHits.push({ kind: 'burstQ', origin: center.clone(), forward: new THREE.Vector3(0, 0, 1), range, arcCos: -1, damage, element: 'nature', light: wave > 0 });
+      }, vfx));
+    } else this.loose(vfx, damage);
+  }
+
+  /** Centre for an area attack: on the target if it is in reach, otherwise straight ahead. */
+  private areaAhead(target: THREE.Vector3 | null | undefined, reach: number, fallback: number): THREE.Vector3 {
+    const center = new THREE.Vector3();
+    if (target && Math.hypot(target.x - this.position.x, target.z - this.position.z) < reach) center.copy(target);
+    else center.set(this.position.x + Math.sin(this.facingYaw) * fallback, 0, this.position.z + Math.cos(this.facingYaw) * fallback);
+    center.y = getGroundHeight(center.x, center.z);
+    return center;
   }
 
   private playClip(key: ClipKey, fadeSec = 0.14, timeScale = 1, restart = false): void {
@@ -212,7 +350,7 @@ export class PlayerController {
   }
 
   private startAction(kind: AttackKind): void {
-    const spec = ATTACKS[kind];
+    const spec = this.hero.attacks[kind];
     this.actionKind = kind;
     this.actionTimer = 0;
     this.actionDuration = spec.duration;
@@ -225,7 +363,7 @@ export class PlayerController {
   }
 
   private canStartAction(): boolean {
-    return this.waterState !== 'swim' && !this.isDefeated && this.hurtTimer <= 0 && this.dashTimer <= 0 && this.grounded && canCancel(this.actionKind, this.actionTimer);
+    return this.waterState !== 'swim' && !this.isDefeated && this.hurtTimer <= 0 && this.dashTimer <= 0 && this.grounded && canCancel(this.actionKind, this.actionTimer, this.hero.attacks);
   }
 
   private projectileOrigin(): THREE.Vector3 {
@@ -334,21 +472,27 @@ export class PlayerController {
     return this.actionKind !== 'none' || this.dashTimer > 0 || this.cdStorm > 0;
   }
 
+  /** Arrows follow a moving target; a sword swing is aimed once. */
+  private keep(target?: THREE.Vector3 | null): THREE.Vector3 | null {
+    return (this.bow ? target : target?.clone()) ?? null;
+  }
+
   triggerBasicAttack(targetPos?: THREE.Vector3 | null): void {
     if (this.isDefeated) return;
     if (this.actionKind === 'combo1' || this.actionKind === 'combo2') {
       if (this.actionTimer >= this.actionDuration * 0.28) {
         this.queuedCombo = true;
-        this.comboTarget = targetPos?.clone() ?? null;
+        this.comboTarget = this.keep(targetPos);
       }
       return;
     }
     if (!this.canStartAction()) {
-      const target = targetPos?.clone();
+      const target = this.keep(targetPos);
       this.buffer(() => this.triggerBasicAttack(target));
       return;
     }
     if (targetPos) this.faceToward(targetPos);
+    this.aim = targetPos ?? null;
     this.startComboAttack();
   }
 
@@ -361,11 +505,12 @@ export class PlayerController {
   triggerShurikenThrow(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
     if (this.cdShuriken > 0 || this.isDefeated) return false;
     if (!this.canStartAction()) {
-      const target = targetPos?.clone();
+      const target = this.keep(targetPos);
       this.buffer(() => this.triggerShurikenThrow(onHit, target));
       return false;
     }
     if (targetPos) this.faceToward(targetPos);
+    this.aim = targetPos ?? null;
     this.cdShuriken = this.maxCdShuriken;
     this.pendingShurikenCallback = onHit;
     this.startAction('shuriken');
@@ -375,20 +520,26 @@ export class PlayerController {
   triggerSkillE(onHit: ShurikenHitCallback, targetPos?: THREE.Vector3 | null): boolean {
     if (this.cdSkillE > 0 || this.isDefeated) return false;
     if (!this.canStartAction()) {
-      const target = targetPos?.clone();
+      const target = this.keep(targetPos);
       this.buffer(() => this.triggerSkillE(onHit, target));
       return false;
     }
     if (targetPos) this.faceToward(targetPos);
+    this.aim = targetPos ?? null;
     this.cdSkillE = this.maxCdSkillE;
     this.pendingShurikenCallback = onHit;
     this.startAction('skillE');
+    if (this.bow) this.iFrameTimer = Math.max(this.iFrameTimer, 0.45);
     return true;
   }
 
   triggerStorm(vfx: VfxSystem, onHit: ShurikenHitCallback): boolean {
     if (this.cdStorm > 0 || !this.canStartAction() || this.actionKind !== 'none') return false;
-    this.cdStorm = 12;
+    this.cdStorm = this.hero.cooldowns.storm;
+    if (this.bow) {
+      this.blessGrove(vfx);
+      return true;
+    }
     this.iFrameTimer = Math.max(this.iFrameTimer, 1.2);
     this.heal(750, vfx);
     sound.playBurst();
@@ -401,11 +552,27 @@ export class PlayerController {
     return true;
   }
 
-  triggerBurstQ(): boolean {
+  private blessGrove(vfx: VfxSystem): void {
+    this.iFrameTimer = Math.max(this.iFrameTimer, 0.8);
+    this.regrowth = 5;
+    sound.playBloom();
+    vfx.spawnShockwaveRing(this.position, 0x7ee787, 6, 0.5);
+    vfx.addEffect((scene) => new Grove(scene, this.position, 5));
+    this.delayedHits.push({
+      kind: 'shuriken', origin: this.position.clone(), forward: new THREE.Vector3(0, 0, 1), range: 5.5, arcCos: -1,
+      damage: 180, element: 'nature', light: true, root: 2,
+    });
+  }
+
+  triggerBurstQ(targetPos?: THREE.Vector3 | null): boolean {
     if (this.cdBurstQ > 0 || this.isDefeated) return false;
     if (!this.canStartAction()) {
-      this.buffer(() => this.triggerBurstQ());
+      this.buffer(() => this.triggerBurstQ(targetPos));
       return false;
+    }
+    if (this.bow) {
+      this.aim = targetPos ?? null;
+      if (targetPos) this.faceToward(targetPos);
     }
     this.cdBurstQ = this.maxCdBurstQ;
     this.startAction('burstQ');
@@ -423,12 +590,12 @@ export class PlayerController {
   triggerUltimate(vfx: VfxSystem, targetPos?: THREE.Vector3 | null): boolean {
     if (this.ultimateCharge < 100 || this.isDefeated) return false;
     if (!this.canStartAction()) {
-      const target = targetPos?.clone();
+      const target = this.keep(targetPos);
       this.buffer(() => this.triggerUltimate(vfx, target));
       return false;
     }
-    const spec = ATTACKS.ultimate;
-    const inReach = targetPos && Math.hypot(targetPos.x - this.position.x, targetPos.z - this.position.z) < 12;
+    const spec = this.hero.attacks.ultimate;
+    const inReach = targetPos && Math.hypot(targetPos.x - this.position.x, targetPos.z - this.position.z) < (this.bow ? 20 : 12);
     if (inReach) this.faceToward(targetPos);
     this.ultimateCenter.copy(inReach ? targetPos : this.position);
     if (!inReach) {
@@ -441,14 +608,17 @@ export class PlayerController {
     this.startAction('ultimate');
     this.iFrameTimer = spec.duration + 0.3;
     const center = this.ultimateCenter.clone();
-    vfx.addEffect((scene) => new Heavenfall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, this.katanaTemplate, vfx));
+    if (this.bow) {
+      this.aim = null;
+      vfx.addEffect((scene) => new Worldtree(scene, center, spec.range, spec.duration * spec.draw![1], spec.duration * spec.contact, () => this.muzzle(), vfx));
+    } else vfx.addEffect((scene) => new Heavenfall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, this.katanaTemplate, vfx));
     sound.playUltimateCharge(1);
     return true;
   }
 
   triggerDash(moveDir: THREE.Vector3, vfx: VfxSystem): boolean {
     if (this.waterState === 'swim' || this.cdDash > 0 || this.stamina < 22 || this.isDefeated || this.hurtTimer > 0) return false;
-    if (!canCancel(this.actionKind, this.actionTimer)) {
+    if (!canCancel(this.actionKind, this.actionTimer, this.hero.attacks)) {
       const direction = moveDir.clone();
       this.buffer(() => this.triggerDash(direction, vfx));
       return false;
@@ -470,7 +640,7 @@ export class PlayerController {
     }
     sound.playDash();
     this.playClip('dash', 0.04, (this.actions.dash?.getClip().duration ?? DASH_DURATION) / DASH_DURATION, true);
-    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x67e8f9, 10, 4.5);
+    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), this.bow ? 0x9dffb4 : 0x67e8f9, 10, 4.5);
     return true;
   }
 
@@ -510,12 +680,47 @@ export class PlayerController {
     sound.playHit(false);
     vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), `-${amount}`, 'player-hit');
     if (this.hp === 0) {
+      this.regrowth = 0;
+      this.delayedHits = [];
       this.deathTimer = 2.5;
       this.hurtTimer = 0;
       this.playClip('death', 0.08, (this.actions.death?.getClip().duration ?? 1.1) / 1.1, true);
       vfx.spawnDamagePopup(this.position, 'DEFEATED', 'player-hit');
     }
     return true;
+  }
+
+  beginIntro(): void {
+    this.stage = { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0 };
+  }
+
+  endIntro(): void {
+    if (!this.stage) return;
+    Object.assign(this.stage, { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0 });
+    this.updateStage(this.stage, 0);
+    this.stage = null;
+    this.playClip('idle', 0.3);
+  }
+
+  /** Plays a motion on stage. */
+  act(key: ClipKey, fade: number, speed = 1): void {
+    this.playClip(key, fade, speed, true);
+  }
+
+  private updateStage(stage: StageDirections, dt: number): void {
+    if (!this.vrm || !this.mixer) return;
+    this.vrm.scene.visible = !stage.hidden;
+    this.mixer.update(dt);
+    this.updateBow(dt);
+    this.vrm.scene.position.y = stage.lift;
+    if (stage.lift === 0) this.groundFeet();
+    this.costume?.update(dt);
+    const face = this.vrm.expressionManager;
+    // Opening the mouth a little rounds it; wider sounds spread it.
+    face?.setValue('aa', stage.mouth * 0.75);
+    face?.setValue('oh', stage.mouth * (1 - stage.mouth) * 0.8);
+    face?.setValue('relaxed', stage.smile * (1 - 0.6 * stage.mouth));
+    this.vrm.update(dt);
   }
 
   update(
@@ -531,12 +736,14 @@ export class PlayerController {
     if (this.deathTimer > 0) {
       this.deathTimer = Math.max(0, this.deathTimer - dt);
       this.mixer?.update(dt);
+      this.updateBow(dt);
+      this.costume?.update(dt);
       this.vrm?.update(dt);
       if (this.deathTimer === 0) {
         this.hp = this.maxHp;
         this.position.set(0, getGroundHeight(0, 22), 22);
         this.waterState = 'dry';
-        this.weaponSocket.visible = true;
+        this.weaponSocket.visible = this.bowSocket.visible = true;
         this.velY = 0;
         this.knockVelocity.set(0, 0, 0);
         this.horizontalVelocity.set(0, 0, 0);
@@ -544,6 +751,10 @@ export class PlayerController {
         this.iFrameTimer = 2;
         this.playClip('idle', 0.15);
       }
+      return null;
+    }
+    if (this.stage) {
+      this.updateStage(this.stage, dt);
       return null;
     }
     if (this.bufferedCommand) {
@@ -562,6 +773,12 @@ export class PlayerController {
     this.cdShuriken = Math.max(0, this.cdShuriken - dt);
     this.iFrameTimer = Math.max(0, this.iFrameTimer - dt);
     this.hurtGrace = Math.max(0, this.hurtGrace - dt);
+
+    if (this.regrowth > 0) {
+      const step = Math.min(dt, this.regrowth);
+      this.regrowth -= step;
+      this.hp = Math.min(this.maxHp, this.hp + 200 * step);
+    }
 
     if (this.gliding) {
       this.stamina = Math.max(0, this.stamina - 8 * dt);
@@ -586,7 +803,7 @@ export class PlayerController {
     } else {
       const canMove = this.actionKind === 'none' && this.hurtTimer <= 0;
       const input = moveInput.clone().clampLength(0, 1);
-      const targetSpeed = this.waterState === 'swim' ? 2.45 : this.waterState === 'wade' ? 2.9 : this.gliding ? 7.2 : 5.2;
+      const targetSpeed = this.hero.speed * (this.waterState === 'swim' ? 2.45 : this.waterState === 'wade' ? 2.9 : this.gliding ? 7.2 : 5.2);
       const acceleration = wantsMove && canMove ? 32 : 42;
       this.horizontalVelocity.x = approach(this.horizontalVelocity.x, canMove ? input.x * targetSpeed : 0, acceleration * dt);
       this.horizontalVelocity.z = approach(this.horizontalVelocity.z, canMove ? input.z * targetSpeed : 0, acceleration * dt);
@@ -598,7 +815,12 @@ export class PlayerController {
         this.turnLean = THREE.MathUtils.damp(this.turnLean, THREE.MathUtils.clamp(-diff * 0.12, -0.13, 0.13), 12, dt);
       } else this.turnLean = THREE.MathUtils.damp(this.turnLean, 0, 12, dt);
       if (this.actionKind !== 'none') {
-        const spec = ATTACKS[this.actionKind];
+        const spec = this.hero.attacks[this.actionKind];
+        if (this.aim && this.bow && !this.hitTriggered) {
+          // Keep tracking until the arrow is away.
+          const turn = Math.atan2(this.aim.x - this.position.x, this.aim.z - this.position.z) - this.facingYaw;
+          this.facingYaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-18 * dt));
+        }
         const oldPhase = THREE.MathUtils.clamp((this.actionTimer / spec.duration - 0.22) / 0.38, 0, 1);
         const newPhase = THREE.MathUtils.clamp(((this.actionTimer + dt) / spec.duration - 0.22) / 0.38, 0, 1);
         const ease = (t: number) => t * t * (3 - 2 * t);
@@ -643,7 +865,7 @@ export class PlayerController {
       this.bufferedCommand = null;
       this.landingTimer = 0;
     }
-    this.weaponSocket.visible = !swimming;
+    this.weaponSocket.visible = this.bowSocket.visible = !swimming;
     const groundY = swimming ? WATER_LEVEL - 0.88 + 0.035 * Math.sin(this.animTime * 4.5) : getGroundHeight(x, z);
     if (swimming) {
       this.gliding = false;
@@ -693,15 +915,16 @@ export class PlayerController {
       const progress = Math.min(1, this.actionTimer / this.actionDuration);
       const fwd = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
 
-      const spec = ATTACKS[this.actionKind];
+      const spec = this.hero.attacks[this.actionKind];
       if (this.actionKind === 'ultimate') {
         const tick = HERO_ULTIMATE.ticks[this.ultimateTick];
         if (tick !== undefined && progress >= tick) {
           this.ultimateTick++;
-          sound.playElectroCharged();
+          if (this.bow) sound.playArrowHit();
+          else sound.playElectroCharged();
           emittedHit = {
             kind: 'ultimate', origin: this.ultimateCenter.clone(), forward: fwd, range: spec.range, arcCos: -1,
-            damage: HERO_ULTIMATE.tickDamage, element: 'electro', pinning: true,
+            damage: HERO_ULTIMATE.tickDamage, element: this.bow ? 'nature' : 'electro', pinning: true,
           };
         }
         // Swing down so that the hero's own blade lands together with the falling one.
@@ -710,8 +933,20 @@ export class PlayerController {
           this.playClip('combo3', 0.12, (this.actions.combo3?.getClip().duration ?? swing.duration) / swing.duration, true);
         }
       }
+      if (this.bow && this.actionKind === 'ultimate' && progress >= spec.draw![1] && this.bow.drawn) {
+        sound.playBow(1.4);
+        this.bow.release();
+      }
+      if (!this.hitTriggered && progress >= spec.contact && this.bow && this.actionKind !== 'ultimate') {
+        this.hitTriggered = true;
+        this.shoot(vfx);
+      }
       if (!this.hitTriggered && progress >= spec.contact) {
         this.hitTriggered = true;
+        if (this.bow) {
+          sound.playBloom();
+          this.heal(700, vfx);
+        }
         if (this.actionKind === 'shuriken') sound.playShuriken();
         else if (this.actionKind === 'burstQ') sound.playBurst();
         else if (this.actionKind === 'ultimate') sound.playUltimateImpact(1);
@@ -786,7 +1021,7 @@ export class PlayerController {
         } else if (this.actionKind === 'ultimate') {
           emittedHit = {
             kind: 'ultimate', origin: this.ultimateCenter.clone(), forward: fwd, range: spec.range, arcCos: -1,
-            damage: spec.damage, element: 'electro',
+            damage: spec.damage, element: this.bow ? 'nature' : 'electro',
           };
         } else if (this.actionKind === 'burstQ') {
           vfx.spawnShockwaveRing(this.position, 0x38bdf8, 8.0, 0.54);
@@ -807,6 +1042,7 @@ export class PlayerController {
       if (this.actionTimer >= this.actionDuration) {
         if (this.queuedCombo) {
           if (this.comboTarget) this.faceToward(this.comboTarget);
+          this.aim = this.comboTarget;
           this.startComboAttack();
         } else {
           this.cancelAttack();
@@ -827,24 +1063,28 @@ export class PlayerController {
         } else this.playClip('idle', 0.18);
       }
       this.mixer.update(dt);
+      this.updateBow(dt);
       // Float while the storm gathers, and come down with the blade.
-      const spec = ATTACKS.ultimate;
-      const floating = this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16;
+      const spec = this.hero.attacks.ultimate;
+      const leaping = this.bow !== null && this.actionKind === 'skillE' && this.actionTimer < this.actionDuration * 0.55;
+      const floating = leaping || (this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16);
       const body = this.vrm.scene;
-      body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, floating ? 4 : 22, dt);
+      body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, leaping ? 6 : floating ? 4 : this.actionKind === 'skillE' ? 9 : 22, dt);
       if (body.position.y < 0.002) body.position.y = 0;
       if (!swimming && body.position.y === 0) this.groundFeet();
       const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
       if (chest && this.actionKind === 'none' && this.grounded && this.hurtTimer <= 0) {
         chest.rotateZ(this.turnLean);
       }
+      this.costume?.update(dt);
       this.vrm.update(dt);
     } else {
       this.animateFallback(isMoving);
       if (swimming) this.fbBody.rotation.x = 0.92;
     }
 
-    return emittedHit;
+    // Rain and blessings strike on their own clock, one per frame.
+    return emittedHit ?? this.delayedHits.shift() ?? null;
   }
 
   /** Root-height correction keeps in-place clips grounded on different VRM proportions. */

@@ -1,6 +1,6 @@
 # Cronic 3.0
 
-Pick Enkanomiya, Windhaven, Sakura Isle or Wisteria Peak. Vita is the playable hero. Four bosses rotate across waves.
+Pick Enkanomiya, Windhaven, Sakura Isle or Wisteria Peak. Play as Vita or Elowen. Four bosses rotate across waves.
 
 ## Run on Windows
 
@@ -19,11 +19,43 @@ http://127.0.0.1:5173/?map=enkanomiya&quality=low
 
 This disables real-time shadows and the bloom pass and limits pixel density. It does not reduce the character animation quality. Performance still depends on the device and browser.
 
+## Heroes
+
+Choose one at the top of the start screen. The game remembers your choice.
+
+| Hero | `?hero=` | Style |
+| :--- | :--- | :--- |
+| Vita | `vita` | Katana and lightning. 3600 HP, fights up close. |
+| Elowen | `elowen` | Elf with a bow and forest magic. 3000 HP, slightly faster, fights from afar. |
+
+Both use the same keys:
+
+| Key | Vita | Elowen |
+| :--- | :--- | :--- |
+| Click / J | Three sword strikes | Three arrows. The third is stronger and passes through enemies. |
+| F | Shuriken | Briar Arrow: vines hold the target in place. |
+| E | Electro slash and projectile fan | Gale Leap: springs backwards and shoots five arrows. |
+| R | Storm Ward: heals 750 | Blessing of the Grove: heals 1000 over 5 seconds and holds nearby enemies. |
+| Q | Tempest Burst | Starfall Rain: six volleys fall on the target. |
+| X | Heavenfall Tempest | Worldtree Ascendant |
+
+Elowen aims at the enemy nearest the middle of the screen, or at the locked target. Her nature attacks make Hydro Slimes bloom, which also hurts enemies beside them.
+
+Stats, cooldowns and names are in `src/heroes.ts`. Elowen's costume and bow are built in `src/elf.ts`, her shooting poses in `src/bowMotions.ts`, and her arrows, vines and tree in `src/archery.ts`. Her textures are made from Vita's by `scripts/build_elf_textures.py`.
+
+### Entrances
+
+Each hero introduces herself when a map starts. Press any key or click to skip. Add `?nointro` to the address to leave it out while testing.
+
+Timing, camera and words are in `INTROS` in `src/intro.ts`. The voices are read from `public/voice/vita.mp3` and `public/voice/elowen.mp3`; without a file, the hero speaks in subtitles only.
+
 ## Controls
+
+F, E, Q and R below describe Vita. See the table above for Elowen.
 
 - WASD / arrows: move.
 - Click once in the world to capture the mouse. Move it to look around. Hold W to steer as you turn.
-- Press Esc to use menus. C toggles mouse capture. The wheel zooms and − / + adjust mouse speed.
+- Press Esc, or click **☰ Menu**, to pause. From there you can resume, restart or go back to the main menu to change hero or map. C frees the mouse without pausing. The wheel zooms and − / + adjust mouse speed.
 - Left click while captured or press J to attack. Turn and click again during a swing to aim the next strike.
 - Right click while captured to dodge. When the cursor is free, hold the right button and drag to turn.
 - If the browser blocks mouse capture, drag to turn and tap to attack. Press C to retry.
@@ -39,7 +71,7 @@ This disables real-time shadows and the bloom pass and limits pixel density. It 
 
 ## Maps
 
-Choose a map on the start screen. The **Maps** button in the game goes back there and starts a new run.
+Choose a map on the start screen. To go back there from the game, press Esc and choose **Main menu**. That ends the run.
 
 | Map | `?map=` | Setting |
 | :--- | :--- | :--- |
@@ -85,7 +117,8 @@ Every character has one.
 
 | Character | Ultimate | How it works |
 | :--- | :--- | :--- |
-| Hero | Heavenfall Tempest | Lightning pins everything near the target, then a giant katana falls from the sky. You cannot be hurt while casting. |
+| Vita | Heavenfall Tempest | Lightning pins everything near the target, then a giant katana falls from the sky. You cannot be hurt while casting. |
+| Elowen | Worldtree Ascendant | Roots hold everything near the target, then a giant arrow falls and grows into a glowing tree. Heals 700. You cannot be hurt while casting. |
 | Remnant Overlord | Abyssal Harvest | Three waves roll outward. Jump over each, or dash through it. |
 | Vharok | Fall of the Dragonheart | Small meteors chase you, then a huge one lands. Get out of the great circle. |
 | Skaldrith | Absolute Zero | Everything freezes except the golden shelters. Reach one. |
@@ -95,7 +128,7 @@ Every character has one.
 
 Villains cast theirs shortly after awakening at half health, then about every 16 seconds. They take reduced damage while casting (except from your ultimate) and are exhausted afterwards, which is the time to strike. Wardens and slimes cast once, at half health.
 
-Names, warning times and damage are at the top of `src/ultimates.ts`. The hero's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
+Names, warning times and damage are at the top of `src/ultimates.ts`. Vita's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, Elowen's are in `src/heroes.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
 
 ## Included changes
 

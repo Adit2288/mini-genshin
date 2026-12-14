@@ -10,6 +10,8 @@
 
     <div id="map-menu" class="map-menu hidden">
       <h1>CRONIC 3.0</h1>
+      <p>Choose your hero</p>
+      <div id="hero-cards" class="hero-cards"></div>
       <p>Choose where to fight</p>
       <button class="pill action-pill" id="quality" type="button">Graphics</button>
       <div id="map-cards" class="map-cards"></div>
@@ -52,8 +54,8 @@
         <button id="btn-help" class="pill action-pill" type="button" title="Controls (H)">
           ?
         </button>
-        <button id="btn-map" class="pill action-pill" type="button" title="Change map (starts a new run)">
-          Maps
+        <button id="btn-menu" class="pill action-pill" type="button" title="Pause and menu (Esc)">
+          ☰ Menu
         </button>
         <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
           Load .VRM
@@ -66,17 +68,18 @@
       <!-- Toggleable Controls Card -->
       <div id="help-card" class="help-card hidden">
         <div><b>WASD</b> Move</div>
-        <div><b>Click / C</b> Capture mouse · <b>Esc</b> Release</div>
+        <div><b>Click / C</b> Capture mouse </div>
+        <div><b>Esc</b> Pause / menu</div>
         <div><b>Mouse / Wheel</b> Look / zoom</div>
         <div><b>− / +</b> Mouse speed</div>
         <div><b>Right click</b> Dodge while captured</div>
         <div><b>Middle click</b> Lock / release target</div>
-        <div><b>Click / J</b> Katana Combo</div>
-        <div><b>F</b> Shuriken</div>
-        <div><b>E</b> Electro Slash + Fan</div>
-        <div><b>R</b> Storm Ward · heal 750, block damage for 1.2s and throw 12 blades</div>
-        <div><b>Q</b> Tempest Burst</div>
-        <div><b>X</b> Ultimate: Heavenfall (charge it by landing hits)</div>
+        <div><b>Click / J</b> <span id="help-basic">Katana Combo</span></div>
+        <div><b>F</b> <span id="help-f">Shuriken</span></div>
+        <div><b>E</b> <span id="help-e">Electro Slash + Fan</span></div>
+        <div><b>R</b> <span id="help-r">Storm Ward</span></div>
+        <div><b>Q</b> <span id="help-q">Tempest Burst</span></div>
+        <div><b>X</b> <span id="help-x">Ultimate</span></div>
         <div><b>Shift</b> Dash (i-frames)</div>
         <div><b>Space</b> Jump / <b>Air Space</b> Glide</div>
         <div><b>Tab</b> Target Lock</div>
@@ -149,6 +152,28 @@
           <span class="skill-key">X</span>
         </button>
       </div>
+    </div>
+
+    <div id="pause-menu" class="pause-menu hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="pause-panel">
+        <h2 id="pause-title">Paused</h2>
+        <button id="pause-resume" type="button">Resume</button>
+        <button id="pause-home" type="button">Main menu<small>Change hero or map. Ends this run.</small></button>
+        <button id="pause-restart" type="button">Restart<small>Same hero and map, from wave 1.</small></button>
+        <button id="pause-controls" type="button">Controls</button>
+        <button id="pause-sound" type="button">Sound: on</button>
+        <p>Esc to go back to the game</p>
+      </div>
+    </div>
+
+    <!-- The hero's entrance -->
+    <div id="intro-card" class="intro-card hidden">
+      <div class="intro-names">
+        <div id="intro-name" class="intro-name"></div>
+        <div id="intro-title" class="intro-title"></div>
+      </div>
+      <div id="intro-line" class="intro-line" aria-live="polite"></div>
+      <div class="intro-skip">Press any key to skip</div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

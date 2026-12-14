@@ -10,6 +10,10 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
+import { HEROES } from '../src/heroes';
+import { HeroIntro, INTROS } from '../src/intro';
+import { dressElf } from '../src/elf';
+import { ArrowFlight, ArrowRain } from '../src/archery';
 import { HERO_ULTIMATE, ULTIMATES } from '../src/ultimates';
 import { ENKA, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, districtName, ISLAND_RADIUS, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
 import { buildEnkanomiya, ENKA_TREES } from '../src/enkanomiya';
@@ -707,4 +711,233 @@ test('turning between clicks redirects the next swing, leaving the current strik
   assert.equal(contacts.length, 2);
   assert.ok(contacts[0].forward.z < -.99);
   assert.ok(contacts[1].forward.x > .98);
+});
+
+// Elowen. She has her own avatar instance, because the costume changes it.
+async function archer() {
+  const heroVrm = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
+  VRMUtils.rotateVRM0(heroVrm);
+  const world = new THREE.Scene();
+  const elf: any = new PlayerController(world, { ...assets, hero: 'elowen', heroVrm });
+  const effects: any[] = [];
+  const fx: any = new Proxy({}, {
+    get: (_, key) => key === 'addEffect' ? (make: any) => { const e = make(world); effects.push(e); return e; } : () => {},
+  });
+  elf.position.set(12, getGroundHeight(12, 18), 18);
+  const run = (seconds: number) => {
+    const hits: any[] = [];
+    for (let t = 0; t < seconds; t += 1 / 120) {
+      const hit = elf.update(1 / 120, zero, [], fx);
+      if (hit) hits.push(hit);
+      for (const e of [...effects]) if (e.update(1 / 120)) effects.splice(effects.indexOf(e), 1);
+    }
+    return hits;
+  };
+  return { elf, fx, run, heroVrm, effects };
+}
+
+test('the elf costume is well formed and comes off without a trace', async () => {
+  const bare = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
+  const snapshot = () => {
+    const out: string[] = [];
+    bare.scene.traverse((o: any) => out.push(`${o.name}|${o.visible}|${o.material?.uuid ?? [].concat(o.material ?? []).length}`));
+    return out;
+  };
+  const before = snapshot();
+  const costume = dressElf(bare, null);
+  assert.notDeepEqual(snapshot(), before);
+  for (let i = 0; i < 20; i++) costume.update(1 / 60);
+  bare.scene.traverse((o: any) => {
+    if (!o.geometry || !o.visible) return;
+    for (const name of ['position', 'normal', 'color', 'skinWeight']) {
+      const attr = o.geometry.attributes[name];
+      if (attr) assert.ok(attr.array.every(Number.isFinite), `${o.name} ${name}`);
+    }
+  });
+  costume.dispose();
+  assert.deepEqual(snapshot(), before);
+});
+
+test('every bow shot looses its arrow at the marked moment, along the bow and towards the target', async () => {
+  const { elf, run } = await archer();
+  assert.equal(elf.maxHp, HEROES.elowen.hp);
+  const target = elf.position.clone().add(new THREE.Vector3(-3, 0, -9));
+  let reached = Infinity;
+  let shots: number[] = [];
+  elf.onArrow = (pos: THREE.Vector3, damage: number) => {
+    reached = Math.min(reached, Math.hypot(pos.x - target.x, pos.z - target.z));
+    if (reached > 0.6) return false;
+    shots.push(damage);
+    return true;
+  };
+  for (const [index, kind] of (['combo1', 'combo2', 'combo3'] as const).entries()) {
+    const spec = HEROES.elowen.attacks[kind];
+    reached = Infinity; shots = [];
+    elf.comboStep = index;
+    elf.triggerBasicAttack(target);
+    assert.equal(elf.actionKind, kind);
+    run(spec.duration * spec.draw![0] + 0.05);
+    assert.equal(elf.bow.drawn, true, `${kind} string drawn`);
+    run(spec.duration * spec.contact - spec.duration * spec.draw![0]);
+    assert.equal(elf.bow.drawn, false, `${kind} string let go`);
+    run(1.2);
+    assert.ok(reached <= 0.6, `${kind} passed ${reached} m from the target`);
+    assert.equal(shots[0], spec.damage);
+  }
+});
+
+/** A first wave without a browser page. */
+function patrol(): any {
+  const element = () => ({ style: {}, appendChild() {}, remove() {} });
+  (globalThis as any).document = { createElement: element };
+  try {
+    return new EnemyManager(new THREE.Scene(), element() as any, assets);
+  } finally {
+    delete (globalThis as any).document;
+  }
+}
+
+test('arrows strike each enemy once; piercing ones go on, plain ones stop', () => {
+  const manager = patrol();
+  const [a, b, ...rest] = manager.enemies;
+  for (const e of rest) e.dead = true;
+  for (const e of [a, b]) { e.maxHp = e.hp = 100000; e.aura = 'none'; }
+  const y = getGroundHeight(0, 10);
+  a.position.set(0, y, 10);
+  b.position.set(0, y, 4);
+  const shoot = (traits: object) => {
+    a.hp = b.hp = 100000;
+    const world = new THREE.Scene();
+    const arrow = new ArrowFlight(world, new THREE.Vector3(0, y + 1, 18), new THREE.Vector3(0, 0, -1), null, 100, traits,
+      (pos: any, damage: any, hit: any) => manager.checkProjectileHit(pos, damage, vfx, hit), vfx);
+    for (let i = 0; i < 120 && !arrow.update(1 / 60); i++);
+    return [100000 - a.hp, 100000 - b.hp];
+  };
+  const once = (n: number) => n >= 94 && n <= 108;
+  const plain = shoot({});
+  assert.ok(once(plain[0]) && plain[1] === 0, `plain ${plain}`);
+  const piercing = shoot({ pierce: true });
+  assert.ok(piercing.every(once), `piercing ${piercing}`);
+});
+
+test('vines hold an enemy, a boss for half as long, and nobody during an ultimate', () => {
+  const manager = patrol();
+  const boss = manager.enemies.find((e: any) => e.type === 'boss');
+  const other = manager.enemies.find((e: any) => e.type !== 'boss');
+  manager.rootEnemy(boss, 2, vfx);
+  manager.rootEnemy(other, 2, vfx);
+  assert.equal(boss.rootTimer, 1);
+  assert.equal(other.rootTimer, 2);
+  boss.rootTimer = 0;
+  boss.state = 'ultimate';
+  manager.rootEnemy(boss, 2, vfx);
+  assert.equal(boss.rootTimer, 0);
+});
+
+test('aiming picks the enemy in view, not one behind', () => {
+  const manager = patrol();
+  const [near, far, ...rest] = manager.enemies;
+  for (const e of rest) e.dead = true;
+  near.position.set(0, 0, -6);
+  far.position.set(0, 0, 12);
+  const from = new THREE.Vector3();
+  assert.equal(manager.findAimTarget(from, 0), far);
+  assert.equal(manager.findAimTarget(from, Math.PI), near);
+  assert.equal(manager.findAimTarget(from, Math.PI / 2), null);
+});
+
+test('Blessing of the Grove heals 1000 over five seconds and stops when she falls', async () => {
+  const { elf, fx, run } = await archer();
+  elf.hp = 500;
+  assert.equal(elf.triggerStorm(fx, () => false), true);
+  const hits = run(2.5);
+  assert.equal(hits.filter((h) => h.root).length, 1);
+  assert.ok(Math.abs(elf.hp - 1000) < 10, `${elf.hp} halfway`);
+  run(4);
+  assert.ok(Math.abs(elf.hp - 1500) < 1, `${elf.hp} at the end`);
+  assert.equal(elf.triggerStorm(fx, () => false), false);
+  elf.cdStorm = 0;
+  elf.triggerStorm(fx, () => false);
+  elf.iFrameTimer = 0;
+  elf.takeDamage(99999, fx);
+  run(1);
+  assert.equal(elf.hp, 0);
+});
+
+test('rain strikes once per volley, and the Worldtree strikes and heals', async () => {
+  const { elf, fx, run, effects } = await archer();
+  const target = elf.position.clone().add(new THREE.Vector3(0, 0, -8));
+  elf.triggerBurstQ(target);
+  const rain = run(4);
+  assert.equal(rain.length, ArrowRain.WAVES);
+  assert.ok(rain.every((h) => Math.hypot(h.origin.x - target.x, h.origin.z - target.z) < 1e-6));
+  elf.hp = 100;
+  elf.ultimateCharge = 100;
+  assert.equal(elf.triggerUltimate(fx, target), true);
+  const hits = run(6);
+  assert.equal(hits.length, HERO_ULTIMATE.ticks.length + 1);
+  assert.equal(hits[hits.length - 1].damage, HEROES.elowen.attacks.ultimate.damage);
+  assert.ok(Math.abs(elf.hp - 800) < 1);
+  assert.equal(elf.actionKind, 'none');
+  assert.equal(effects.length, 0);
+});
+
+test('a custom avatar keeps the bow but not the elf costume', async () => {
+  const { elf, heroVrm } = await archer();
+  const own = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
+  elf.setHeroVrm(own);
+  assert.equal(elf.costume, null);
+  assert.equal(elf.bow.object.parent.parent, own.humanoid.getNormalizedBoneNode('leftHand'));
+  assert.equal(heroVrm.scene.parent, null);
+});
+
+test('entrances end, or can be skipped at any moment, with the hero ready to play', async () => {
+  const element = () => ({ textContent: '', style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} } });
+  const made = new Map<string, any>();
+  (globalThis as any).document = { getElementById: (id: string) => made.get(id) ?? made.set(id, element()).get(id) };
+  try {
+    for (const hero of ['vita', 'elowen'] as const) {
+      const script = INTROS[hero];
+      assert.ok(script.camera[script.camera.length - 1].t >= script.length - 1e-6);
+      for (const line of script.lines) assert.ok(line.from >= script.speaks && line.to <= script.length);
+      for (const skipAt of [0, 0.3, 1, 1.7, 3.3, 5.6, Infinity]) {
+        const heroVrm = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
+        VRMUtils.rotateVRM0(heroVrm);
+        const world = new THREE.Scene();
+        const actor: any = new PlayerController(world, { ...assets, hero, heroVrm });
+        const effects: any[] = [];
+        const fx: any = new Proxy({}, { get: (_, key) => key === 'addEffect' ? (make: any) => effects.push(make(world)) : () => {} });
+        const home = actor.position.clone();
+        const intro = new HeroIntro(actor, fx, null, () => {});
+        const camera = new THREE.PerspectiveCamera();
+        const look = new THREE.Vector3();
+        let time = 0;
+        let done = false;
+        while (!done && time < 15) {
+          time += 1 / 60;
+          if (time > skipAt) intro.skip();
+          intro.perform(1 / 60);
+          actor.update(1 / 60, zero, [], fx);
+          look.copy(home).setY(home.y + 1.42);
+          camera.position.copy(look).add(new THREE.Vector3(0.7, 1.6, 6));
+          const game = camera.position.clone();
+          done = intro.film(camera, look);
+          assert.ok(camera.position.toArray().every(Number.isFinite));
+          if (done) assert.ok(camera.position.distanceTo(game) < 1e-6);
+          for (const e of [...effects]) if (e.update(1 / 60)) effects.splice(effects.indexOf(e), 1);
+        }
+        const when = `${hero} skipped at ${skipAt}`;
+        assert.ok(done && time < (skipAt === Infinity ? script.length + 1.2 : skipAt + 0.6), `${when}: took ${time}`);
+        assert.equal(actor.stage, null, when);
+        assert.equal(actor.vrm.scene.visible, true, when);
+        assert.equal(actor.vrm.scene.position.y, 0, when);
+        assert.ok(actor.position.distanceTo(home) < 0.05, when);
+        assert.equal(actor.vrm.expressionManager.getValue('aa') ?? 0, 0, when);
+        actor.triggerBasicAttack(null);
+        assert.equal(actor.actionKind, 'combo1', when);
+      }
+    }
+  } finally {
+    delete (globalThis as any).document;
+  }
 });
