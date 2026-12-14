@@ -76,6 +76,7 @@
         <div><b>E</b> Electro Slash + Fan</div>
         <div><b>R</b> Storm Ward · heal 750, block damage for 1.2s and throw 12 blades</div>
         <div><b>Q</b> Tempest Burst</div>
+        <div><b>X</b> Ultimate: Heavenfall (charge it by landing hits)</div>
         <div><b>Shift</b> Dash (i-frames)</div>
         <div><b>Space</b> Jump / <b>Air Space</b> Glide</div>
         <div><b>Tab</b> Target Lock</div>
@@ -93,6 +94,12 @@
         <span class="combo-label">HIT COMBO</span>
       </div>
       <div id="wave-banner" class="wave-banner hidden">WAVE 1 CLEARED!</div>
+
+      <!-- Announces ultimates -->
+      <div id="ultimate-card" class="ultimate-card" aria-live="polite">
+        <div id="ultimate-name" class="ultimate-name"></div>
+        <div id="ultimate-hint" class="ultimate-hint"></div>
+      </div>
 
       <!-- Bottom Center: Clean Genshin-Style Player HP & Stamina -->
       <div class="player-bars">
@@ -136,6 +143,10 @@
           <span class="skill-icon">💠</span>
           <span id="cd-q" class="skill-cd hidden"></span>
           <span class="skill-key">Q</span>
+        </button>
+        <button id="btn-skill-x" class="skill-btn burst ultimate" type="button" title="Ultimate: Heavenfall Tempest (X)">
+          <span class="skill-icon">🗡️</span>
+          <span class="skill-key">X</span>
         </button>
       </div>
     </div>

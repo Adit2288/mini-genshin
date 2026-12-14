@@ -4,13 +4,14 @@ import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { RetargetedVrmClips } from './retarget';
 import { buildCharacterClips, buildKnightReactions, LOOPING_MOTIONS, MotionKey } from './characterMotions';
-import { Obstacle } from './world';
+import type { Obstacle } from './world';
 type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
 import { getActiveMap, getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { createFresnelSlimeMaterial, VfxSystem } from './vfx';
 import { sound } from './audio';
+import { castUltimate, Effect, Stage, UltimateId, ULTIMATES } from './ultimates';
 import { Costume, dressVillain, VILLAINS, VillainDef, villainForWave, VillainId } from './villains';
 
 const eliteMoves = {
@@ -28,6 +29,10 @@ const eliteMoves = {
 /** Angles of the projectiles in a volley, in radians. */
 const VOLLEY = [-0.5, -0.25, 0, 0.25, 0.5];
 const ERUPTION_FUSE = 1.0;
+/** Seconds between a villain's ultimates. */
+const ULTIMATE_COOLDOWN = 16;
+/** Share of damage that gets through while casting. The hero's own ultimate ignores it. */
+const ULTIMATE_GUARD = 0.35;
 type EliteMove = keyof typeof eliteMoves;
 
 export type EnemyType = 'slime' | 'hammer' | 'boss';
@@ -48,7 +53,7 @@ export interface Enemy {
   hopPhase: number;
 
   // Distinct combat state machine per enemy type
-  state: 'idle' | 'chase' | 'windup' | 'lunge' | 'recover' | 'stagger';
+  state: 'idle' | 'chase' | 'windup' | 'lunge' | 'recover' | 'stagger' | 'ultimate';
   staggerTimer?: number;
   poise?: number;
   knockVelocity?: THREE.Vector3;
@@ -64,6 +69,11 @@ export interface Enemy {
   /** One warning lane per volley projectile. */
   fan?: THREE.Group;
   villain?: VillainDef;
+  ultimateId: UltimateId;
+  /** The ultimate being cast right now. */
+  ultimate?: Effect;
+  /** Seconds until the next ultimate. Bosses count down only once awakened; the others cast once. */
+  ultimateTimer: number;
   costume?: Costume;
 
   telegraphRing?: THREE.Mesh;
@@ -104,6 +114,10 @@ export class EnemyManager {
   private onBossSlamShake?: () => void;
   private hazards: Hazard[] = [];
   private firstVillain?: VillainId;
+  private obstacles: Obstacle[] = [];
+  /** Announces a villain's ultimate. */
+  onUltimate?: (id: UltimateId) => void;
+  onShake?: (strength: number) => void;
 
   constructor(
     scene: THREE.Scene,
@@ -192,7 +206,12 @@ export class EnemyManager {
     return { label, distance: dist };
   }
 
+  get villainCasting(): boolean {
+    return this.enemies.some((e) => e.type === 'boss' && !!e.ultimate);
+  }
+
   resolveCollisions(player: PlayerController, obstacles: Obstacle[]): void {
+    this.obstacles = obstacles;
     const alive = this.enemies.filter(e => !e.dead);
     const separate = (a: THREE.Vector3, b: THREE.Vector3, radius: number, share: number) => {
       let dx = a.x - b.x, dz = a.z - b.z;
@@ -275,6 +294,8 @@ export class EnemyManager {
       id: this.nextId++,
       type: 'slime',
       name: 'Hydro Slime',
+      ultimateId: 'slime',
+      ultimateTimer: 0,
       homePos: new THREE.Vector3(x, gy, z),
       group,
       visualRoot,
@@ -418,6 +439,8 @@ export class EnemyManager {
       id: this.nextId++,
       type: 'hammer',
       name: z < -30 ? 'City Warden' : 'Gate Warden',
+      ultimateId: 'warden',
+      ultimateTimer: 0,
       homePos: new THREE.Vector3(x, gy, z),
       group,
       visualRoot,
@@ -524,6 +547,8 @@ export class EnemyManager {
       type: 'boss',
       name: villain.name,
       villain,
+      ultimateId: villainId,
+      ultimateTimer: 1.2,
       costume,
       homePos: new THREE.Vector3(x, gy, z),
       group,
@@ -606,7 +631,7 @@ export class EnemyManager {
     for (const enemy of this.enemies) {
       if (enemy.dead) continue;
       toTarget.subVectors(enemy.position, hit.origin);
-      if (Math.abs(toTarget.y) > (hit.kind === 'burstQ' ? 3 : 1.5)) continue;
+      if (Math.abs(toTarget.y) > (hit.kind === 'ultimate' ? 5 : hit.kind === 'burstQ' ? 3 : 1.5)) continue;
       toTarget.y = 0;
       const dist = toTarget.length();
       if (dist > hit.range + enemy.radius) continue;
@@ -618,13 +643,15 @@ export class EnemyManager {
 
       hitsLanded++;
       const dmg = Math.round(hit.damage * (0.94 + Math.random() * 0.14));
-      this.damageEnemy(enemy, dmg, hit.element === 'electro' ? 'electro' : 'normal', vfx);
+      const shielded = enemy.state === 'ultimate' && hit.kind !== 'ultimate';
+      this.damageEnemy(enemy, shielded ? Math.round(dmg * ULTIMATE_GUARD) : dmg, hit.element === 'electro' ? 'electro' : 'normal', vfx);
       this.tryTriggerReaction(enemy, hit.element, vfx);
       if (enemy.dead) continue;
 
-      if (dist > 0.01) {
-        const heavy = hit.kind === 'combo3' || hit.kind === 'burstQ';
-        const kb = (heavy ? 6 : 2.5) * (enemy.type === 'boss' ? 0.25 : 1);
+      // Nothing interrupts an ultimate.
+      if (dist > 0.01 && enemy.state !== 'ultimate') {
+        const heavy = hit.kind === 'combo3' || hit.kind === 'burstQ' || hit.kind === 'ultimate';
+        const kb = (hit.pinning ? 0 : heavy ? 6 : 2.5) * (enemy.type === 'boss' ? 0.25 : 1);
         enemy.knockVelocity = toTarget.normalize().multiplyScalar(kb);
         enemy.poise = (enemy.poise ?? 0) + (heavy ? 2 : 1);
         if (enemy.type !== 'boss' || enemy.poise >= 4) {
@@ -702,6 +729,9 @@ export class EnemyManager {
       enemy.auraBadgeEl.style.display = 'none';
       this.hideTelegraphs(enemy);
       this.clearHazards(enemy);
+      enemy.ultimate?.dispose();
+      enemy.ultimate = undefined;
+      enemy.visualRoot.position.y = 0;
       if (enemy.actions?.death) this.playEnemyClip(enemy, 'death', 0.06);
       else if (enemy.type === 'hammer' && enemy.mixer && this.assets.animSource) {
         const death = this.assets.animSource.clips.find(c => c.name.endsWith('|Death'));
@@ -713,6 +743,42 @@ export class EnemyManager {
         }
       }
     }
+  }
+
+  /** Bosses cast repeatedly once awakened; lesser enemies once, when badly hurt. */
+  private wantsUltimate(e: Enemy, dist: number): boolean {
+    if (e.ultimate || e.ultimateTimer > 0 || e.state === 'windup' || e.state === 'lunge' || e.state === 'recover') return false;
+    if (e.type === 'boss') return !!e.phase2Triggered && dist < 15;
+    return e.hp <= e.maxHp * 0.5 && dist < 11;
+  }
+
+  private beginUltimate(e: Enemy, stage: Stage): void {
+    const def = ULTIMATES[e.ultimateId];
+    e.state = 'ultimate';
+    e.move = undefined;
+    e.staggerTimer = 0;
+    e.knockVelocity?.set(0, 0, 0);
+    this.hideTelegraphs(e);
+    e.ultimate = castUltimate(e.ultimateId, e, stage);
+    e.ultimateTimer = Infinity;
+    // Reach the raised half of the pose exactly when the ultimate is released.
+    const clip = e.type === 'boss' ? 'cast' : 'jumpSlash';
+    this.playEnemyClip(e, clip, 0.2, ((e.actions?.[clip]?.getClip().duration ?? 1) * 0.5) / def.release, true);
+    if (e.type === 'boss') this.onUltimate?.(e.ultimateId);
+    else stage.vfx.spawnDamagePopup(e.position, def.name, 'reaction');
+    stage.vfx.spawnShockwaveRing(e.position, def.color, 3, 0.5);
+  }
+
+  private endUltimate(e: Enemy): void {
+    e.ultimate?.dispose();
+    e.ultimate = undefined;
+    if (e.type === 'boss') e.ultimateTimer = ULTIMATE_COOLDOWN;
+    e.visualRoot.position.y = 0;
+    e.visualRoot.scale.setScalar(1);
+    e.state = 'recover';
+    e.stateTimer = ULTIMATES[e.ultimateId].exhausted;
+    e.attackCooldown = 0.5;
+    this.playEnemyClip(e, e.type === 'boss' ? 'guard' : 'idle', 0.25);
   }
 
   private hideTelegraphs(e: Enemy): void {
@@ -988,6 +1054,11 @@ export class EnemyManager {
       return false;
     };
 
+    const stage: Stage = {
+      scene: this.scene, player, vfx, obstacles: this.obstacles, orbHit: checkOrbHitPlayer,
+      shake: (strength) => this.onShake?.(strength),
+    };
+
     for (const e of this.enemies) {
       if (e.dead) continue;
       if (e.knockVelocity) {
@@ -1001,7 +1072,7 @@ export class EnemyManager {
       const dist = toPlayer.length();
       if (dist > 0.01) {
         toPlayer.divideScalar(dist);
-        if (e.state !== 'lunge' && e.state !== 'windup') {
+        if (e.state !== 'lunge' && e.state !== 'windup' && !(e.state === 'ultimate' && e.type === 'hammer')) {
           e.group.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
         }
       }
@@ -1012,8 +1083,20 @@ export class EnemyManager {
         e.slimeMat.uniforms.uFlash.value = Math.max(0, e.hitFlash * 5);
       }
       e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+      if (e.type !== 'boss' || e.phase2Triggered) e.ultimateTimer = Math.max(0, e.ultimateTimer - dt);
 
-      if (e.state === 'stagger' || player.isDefeated) {
+      if (e.ultimate && player.isDefeated) this.endUltimate(e);
+      else if (!player.isDefeated && this.wantsUltimate(e, dist)) this.beginUltimate(e, stage);
+
+      if (e.ultimate) {
+        if (e.ultimate.update(dt)) this.endUltimate(e);
+        const clip = e.currentClip && e.actions?.[e.currentClip];
+        if (clip && clip.time > clip.getClip().duration * 0.5) clip.timeScale = 1;
+        e.position.y = getGroundHeight(e.position.x, e.position.z);
+        e.mixer?.update(dt);
+        e.vrm?.update(dt);
+        e.costume?.update(dt);
+      } else if (e.state === 'stagger' || player.isDefeated) {
         e.staggerTimer = Math.max(0, (e.staggerTimer ?? 0) - dt);
         if (!player.isDefeated && e.staggerTimer === 0) e.state = 'chase';
         e.mixer?.update(dt);
