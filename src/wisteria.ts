@@ -603,10 +603,12 @@ export function buildWisteriaPeak({ scene, obstacles, lanternLights }: Site): Pe
   // --- Trees -------------------------------------------------------------------------------
   const toon = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: getToonGradientMap(), side: THREE.DoubleSide });
   const shapes = [growTree(11), growTree(23), growTree(37)];
-  const blush = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: getToonGradientMap(), emissive: 0x40182e });
+  const timber = toon.clone();
+  timber.name = 'Bark';
+  const blush = new THREE.MeshToonMaterial({ name: 'Crown', vertexColors: true, gradientMap: getToonGradientMap(), emissive: 0x40182e });
   shapes.forEach((shape, k) => {
     const spots = WISTERIA_TREES.map((t, i) => ({ ...t, yaw: i * 2.4 })).filter((_, i) => i % shapes.length === k);
-    const wood = new THREE.InstancedMesh(shape.wood, toon, spots.length);
+    const wood = new THREE.InstancedMesh(shape.wood, timber, spots.length);
     const crown = new THREE.InstancedMesh(shape.crown, blush, spots.length);
     spots.forEach((t, i) => {
       const at = place(t.x, ground(t.x, t.z) - 0.1, t.z, t.yaw, t.s);
@@ -668,7 +670,7 @@ export function buildWisteriaPeak({ scene, obstacles, lanternLights }: Site): Pe
   addPeak(-34, -52, 7, 25, -8, 4);
   addPeak(38, -50, 7.5, 28, -8, 5);
   obstacles.push({ x: -60, z: springZ, radius: 9 });
-  const rock = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: getToonGradientMap() });
+  const rock = new THREE.MeshToonMaterial({ name: 'Basalt', vertexColors: true, gradientMap: getToonGradientMap() });
   for (const { geo, at } of far) {
     const mesh = new THREE.InstancedMesh(geo, rock, at.length);
     at.forEach((m, i) => mesh.setMatrixAt(i, m));

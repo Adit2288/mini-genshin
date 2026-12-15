@@ -23,17 +23,18 @@ export class LeafSprays {
         const normal = ab.clone().cross(ac);
         const area = normal.length() / 2;
         normal.normalize();
-        if (normal.y < -0.22) continue;
+        if (normal.y < (blossom ? -.72 : -.38)) continue;
         const samples = Math.min(9, Math.floor(area * density + this.random()));
         for (let j = 0; j < samples; j++) {
           const t = Math.sqrt(this.random()), u = this.random();
           const sprig = new THREE.Object3D();
           sprig.position.copy(a).addScaledVector(ab, t * (1 - u)).addScaledVector(ac, t * u).addScaledVector(normal, 0.025);
-          sprig.rotation.set((this.random() - 0.5) * 0.72, this.random() * Math.PI * 2, this.random() * 0.5);
-          sprig.scale.setScalar((blossom ? 0.76 : 0.68) + this.random() * 0.48);
+          sprig.rotation.set((this.random() - 0.5) * 1.1, this.random() * Math.PI * 2, this.random() * 0.5);
+          sprig.scale.setScalar((blossom ? .92 : .76) + this.random() * 0.48);
           sprig.updateMatrix();
           this.matrices.push(sprig.matrix);
-          this.colors.push(new THREE.Color(blossom ? 0xf8c3d4 : 0x9abb78).multiplyScalar(0.72 + this.random() * 0.38));
+          const tint = blossom ? (this.random() < .42 ? 0xffdfd3 : 0xff95bc) : 0x9abb78;
+          this.colors.push(new THREE.Color(tint).multiplyScalar(.8+.28*normal.y+this.random()*.49));
         }
       }
     });
@@ -51,7 +52,7 @@ export class LeafSprays {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
     geo.computeVertexNormals();
-    const leaves = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), this.matrices.length);
+    const leaves = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, emissive: 0x160f0b }), this.matrices.length);
     this.matrices.forEach((matrix, i) => {
       leaves.setMatrixAt(i, matrix);
       leaves.setColorAt(i, this.colors[i]);

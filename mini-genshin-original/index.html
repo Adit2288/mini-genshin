@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cronic 3.0 — Stylized 3D Action RPG</title>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+
+    <div id="map-menu" class="map-menu hidden">
+      <h1>CRONIC 3.0</h1>
+      <p>Choose your hero</p>
+      <div id="hero-cards" class="hero-cards"></div>
+      <p>Choose where to fight</p>
+      <button class="pill action-pill" id="quality" type="button">Graphics</button>
+      <div id="map-cards" class="map-cards"></div>
+    </div>
+
+    <div id="loading-banner" class="loading-banner">Loading Cronic 3.0 World &amp; Animations...</div>
+
+    <div id="hud">
+      <div id="mouse-tip" role="status"></div>
+      <!-- Top Left: Circular Radar Minimap + Version / Quest Objective -->
+      <div class="top-left-cluster">
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="136" height="136"></canvas>
+          <span class="minimap-north">N</span>
+        </div>
+        <div class="brand-progress">
+          <div class="brand-badge" id="district">CRONIC 3.0</div>
+          <div id="wave-badge" class="pill wave-pill">Wave 1 · Left: 5</div>
+          <div id="quest-badge" class="quest-pill">◆ Clear Camp · 18m</div>
+        </div>
+      </div>
+
+      <!-- Top Center: Boss Bar -->
+      <div id="boss-bar" class="boss-bar hidden">
+        <div id="boss-name" class="boss-name">REMNANT OVERLORD</div>
+        <div class="boss-track">
+          <div id="boss-fill" class="boss-fill" style="width: 100%"></div>
+          <span id="boss-pct" class="boss-pct">100%</span>
+        </div>
+      </div>
+
+      <!-- Top Right: Time of Day, Audio, Controls, Load VRM, FPS, Score -->
+      <div class="top-right-panel">
+        <button id="btn-time" class="pill action-pill" type="button" title="Switch Time (T)">
+          ☀️ Day
+        </button>
+        <button id="btn-mute" class="pill action-pill" type="button" title="Toggle Sound (M)">
+          🔊
+        </button>
+        <button id="btn-help" class="pill action-pill" type="button" title="Controls (H)">
+          ?
+        </button>
+        <button id="btn-menu" class="pill action-pill" type="button" title="Pause and menu (Esc)">
+          ☰ Menu
+        </button>
+        <button id="btn-load-vrm" class="pill action-pill" type="button" title="Load custom .vrm hero">
+          Load .VRM
+        </button>
+        <input id="vrm-file-input" type="file" accept=".vrm" hidden />
+        <div id="fps-badge" class="pill">60 FPS</div>
+        <div id="score-badge" class="pill">Defeated: 0</div>
+      </div>
+
+      <!-- Toggleable Controls Card -->
+      <div id="help-card" class="help-card hidden">
+        <div><b>WASD</b> Move</div>
+        <div><b>Click / C</b> Capture mouse </div>
+        <div><b>Esc</b> Pause / menu</div>
+        <div><b>Mouse / Wheel</b> Look / zoom</div>
+        <div><b>− / +</b> Mouse speed</div>
+        <div><b>Right click</b> Dodge while captured</div>
+        <div><b>Middle click</b> Lock / release target</div>
+        <div><b>Click / J</b> <span id="help-basic">Katana Combo</span></div>
+        <div><b>F</b> <span id="help-f">Shuriken</span></div>
+        <div><b>E</b> <span id="help-e">Electro Slash + Fan</span></div>
+        <div><b>R</b> <span id="help-r">Storm Ward</span></div>
+        <div><b>Q</b> <span id="help-q">Tempest Burst</span></div>
+        <div><b>X</b> <span id="help-x">Ultimate</span></div>
+        <div><b>Shift</b> Dash (i-frames)</div>
+        <div><b>Space</b> Jump / <b>Air Space</b> Glide</div>
+        <div><b>Tab</b> Target Lock</div>
+        <div><b>T</b> Day / Afternoon / Night</div>
+      </div>
+
+      <!-- Floating 3D-projected Enemy HP Bars, Lock Reticle & Damage Popups -->
+      <div id="world-ui-layer">
+        <div id="lock-reticle" class="lock-reticle hidden"></div>
+      </div>
+
+      <!-- Combo Counter & Wave Clear Banner -->
+      <div id="combo-badge" class="combo-badge hidden">
+        <span id="combo-count">0</span>
+        <span class="combo-label">HIT COMBO</span>
+      </div>
+      <div id="wave-banner" class="wave-banner hidden">WAVE 1 CLEARED!</div>
+
+      <!-- Announces ultimates -->
+      <div id="ultimate-card" class="ultimate-card" aria-live="polite">
+        <div id="ultimate-name" class="ultimate-name"></div>
+        <div id="ultimate-hint" class="ultimate-hint"></div>
+      </div>
+
+      <!-- What a villain says -->
+      <div id="villain-line" class="villain-line" aria-live="polite"></div>
+
+      <!-- Bottom Center: Clean Genshin-Style Player HP & Stamina -->
+      <div class="player-bars">
+        <div class="bar-row">
+          <div class="bar-track hp-track">
+            <div id="player-hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
+            <span id="player-hp-text" class="bar-text">HP: 3600 / 3600</span>
+          </div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-track sr-track">
+            <div id="player-sr-fill" class="bar-fill sr-fill" style="width: 100%"></div>
+            <span id="player-sr-text" class="bar-text">SR: 100 / 100</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Skill Icons -->
+      <div class="skills-dock">
+        <button id="btn-skill-f" class="skill-btn small" type="button" title="Throw Shuriken (F)">
+          <span class="skill-icon">✦</span>
+          <span id="cd-f" class="skill-cd hidden"></span>
+          <span class="skill-key">F</span>
+        </button>
+        <button id="btn-skill-e" class="skill-btn" type="button" title="Electro Shuriken Slash (E)">
+          <span class="skill-icon">⚡</span>
+          <span id="cd-e" class="skill-cd hidden"></span>
+          <span class="skill-key">E</span>
+        </button>
+        <button id="btn-skill-dash" class="skill-btn small" type="button" title="Dash (Shift)">
+          <span class="skill-icon">💨</span>
+          <span id="cd-dash" class="skill-cd hidden"></span>
+          <span class="skill-key">Shift</span>
+        </button>
+        <button id="btn-skill-r" class="skill-btn" title="Storm Ward (R) · Heal and release 12 blades">
+          <span class="skill-icon">✵</span>
+          <span id="cd-r" class="skill-cd hidden"></span>
+          <span class="skill-key">R</span>
+        </button>
+        <button id="btn-skill-q" class="skill-btn burst" type="button" title="Tempest Burst (Q)">
+          <span class="skill-icon">💠</span>
+          <span id="cd-q" class="skill-cd hidden"></span>
+          <span class="skill-key">Q</span>
+        </button>
+        <button id="btn-skill-x" class="skill-btn burst ultimate" type="button" title="Ultimate: Heavenfall Tempest (X)">
+          <span class="skill-icon">🗡️</span>
+          <span class="skill-key">X</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="pause-menu" class="pause-menu hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="pause-panel">
+        <h2 id="pause-title">Paused</h2>
+        <button id="pause-resume" type="button">Resume</button>
+        <button id="pause-home" type="button">Main menu<small>Change hero or map. Ends this run.</small></button>
+        <button id="pause-restart" type="button">Restart<small>Same hero and map, from wave 1.</small></button>
+        <button id="pause-controls" type="button">Controls</button>
+        <button id="pause-scenes" type="button">Ultimate scenes: on</button>
+        <button id="pause-sound" type="button">Sound: on</button>
+        <div class="mix-panel" role="group" aria-label="Audio levels">
+          <label>Effects<input id="mix-effects" type="range" min="0" max="100" /><output></output></label>
+          <label>Ambience<input id="mix-ambience" type="range" min="0" max="100" /><output></output></label>
+          <label>Voices<input id="mix-voice" type="range" min="0" max="100" /><output></output></label>
+        </div>
+        <p>Esc to go back to the game</p>
+      </div>
+    </div>
+
+    <!-- The hero's entrance -->
+    <div id="intro-card" class="intro-card hidden">
+      <div class="intro-names">
+        <div id="intro-name" class="intro-name"></div>
+        <div id="intro-title" class="intro-title"></div>
+      </div>
+      <div id="intro-line" class="intro-line" aria-live="polite"></div>
+      <div class="intro-skip">Press any key to skip</div>
+    </div>
+
+    <!-- The scene that opens an ultimate -->
+    <div id="cut-in" class="cut-in hidden">
+      <div class="cut-in-lines"></div>
+      <div id="cut-in-name" class="cut-in-name"></div>
+      <div id="cut-in-line" class="intro-line" aria-live="polite"></div>
+      <div class="intro-skip">X to skip</div>
+      <div class="cut-in-flash"></div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

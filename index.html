@@ -2,7 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d1626" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314233c'/%3E%3Cpath d='M16 2 20 12 30 16 20 20 16 30 12 20 2 16 12 12Z' fill='%23ffe4a0'/%3E%3C/svg%3E" />
     <title>Cronic 3.0 — Stylized 3D Action RPG</title>
   </head>
   <body>
@@ -124,7 +126,11 @@
       </div>
 
       <!-- Bottom Right: Skill Icons -->
+      <div id="stick" class="touch-only" role="group" aria-label="Movement joystick"><span></span></div>
       <div class="skills-dock">
+        <button id="btn-attack" class="touch-only skill-btn" type="button" aria-label="Attack · hold for combos"></button>
+        <button id="btn-jump" class="touch-only skill-btn" type="button" aria-label="Jump · tap again to glide"></button>
+        <button id="btn-lock" class="touch-only skill-btn" type="button" aria-label="Lock or release the nearest target" aria-pressed="false"></button>
         <button id="btn-skill-f" class="skill-btn small" type="button" title="Throw Shuriken (F)">
           <span class="skill-icon">✦</span>
           <span id="cd-f" class="skill-cd hidden"></span>
@@ -164,6 +170,9 @@
         <button id="pause-home" type="button">Main menu<small>Change hero or map. Ends this run.</small></button>
         <button id="pause-restart" type="button">Restart<small>Same hero and map, from wave 1.</small></button>
         <button id="pause-controls" type="button">Controls</button>
+        <div id="touch-help" hidden>
+          <p>Move with the left stick. Swipe the world to turn, or pinch to zoom.</p>
+        </div>
         <button id="pause-scenes" type="button">Ultimate scenes: on</button>
         <button id="pause-sound" type="button">Sound: on</button>
         <div class="mix-panel" role="group" aria-label="Audio levels">
@@ -171,7 +180,7 @@
           <label>Ambience<input id="mix-ambience" type="range" min="0" max="100" /><output></output></label>
           <label>Voices<input id="mix-voice" type="range" min="0" max="100" /><output></output></label>
         </div>
-        <p>Esc to go back to the game</p>
+        <p class="keyboard-help">Esc to go back to the game</p>
       </div>
     </div>
 
