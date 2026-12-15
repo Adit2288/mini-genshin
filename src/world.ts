@@ -1,3 +1,6 @@
+import { weatherSurfaces } from './surfaces';
+import { dressShore, shoreHeight } from './shore';
+import { buildWater } from './water';
 import * as THREE from 'three';
 import { LeafSprays } from './foliage';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
@@ -39,6 +42,7 @@ export interface SkyKey {
 }
 
 export interface WorldHandles {
+  water: ReturnType<typeof buildWater>;
   obstacles: Obstacle[];
   getTimePhaseLabel: () => TimePhase;
   advanceTimePhase: () => void;
@@ -268,6 +272,9 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     } else {
       cTmp.lerp(cStone, ruinFloorMix * 0.72);
     }
+    // Saturated rock and silt below the high-water mark, instead of dry grass.
+    const waterline = THREE.MathUtils.smoothstep(gh - WATER_LEVEL, -.45, .62);
+    if (waterline < 1) cTmp.lerp(cSlate, (1-waterline)*.69);
     colorArr[i * 3] = cTmp.r;
     colorArr[i * 3 + 1] = cTmp.g;
     colorArr[i * 3 + 2] = cTmp.b;
@@ -307,80 +314,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   underMesh.position.y = -18.0;
   scene.add(underMesh);
 
-  // 4. Flowing Animated River
-  const riverGeo = new THREE.PlaneGeometry(ISLAND_RADIUS * 2.02, 1, city ? 180 : 96, city ? 32 : 18);
-  riverGeo.rotateX(-Math.PI / 2);
-  const rPos = riverGeo.attributes.position;
-  for (let i = 0; i < rPos.count; i++) {
-    const rx = rPos.getX(i);
-    const uZ = rPos.getZ(i);
-    const halfW = getRiverHalfWidth(rx);
-    rPos.setZ(i, getRiverCenterZ(rx) + uZ * halfW * 2);
-    const rDist = Math.hypot(rx, rPos.getZ(i));
-    if (rDist > ISLAND_RADIUS - 0.6) {
-      const k = (ISLAND_RADIUS - 0.6) / rDist;
-      rPos.setX(i, rx * k);
-      rPos.setZ(i, rPos.getZ(i) * k);
-    }
-  }
-  riverGeo.computeVertexNormals();
-
-  const riverUniforms = {
-    uTime: { value: 0 },
-    uShallowColor: { value: new THREE.Color(0x80b9ab) },
-    uDeepColor: { value: new THREE.Color(0x286a78) },
-    uFoamColor: { value: new THREE.Color(enka ? 0x88efff : 0xe0f2fe) },
-    abyssWater: {value: enka},
-  };
-  const riverMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: riverUniforms,
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vWorld;
-      void main() {
-        vUv = uv;
-        vec3 p = position;
-        p.y += sin(p.x * 1.2 + uTime * 2.4) * 0.03 + cos(p.z * 1.9 - uTime * 1.8) * 0.02;
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vWorld = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uShallowColor;
-      uniform vec3 uDeepColor;
-      uniform vec3 uFoamColor;
-      uniform bool abyssWater;
-      varying vec2 vUv;
-      varying vec3 vWorld;
-      void main() {
-        float edge = abs(vUv.y - 0.5) * 2.0;
-        float flow1 = sin(vWorld.x * 1.8 - uTime * 2.8 + sin(vWorld.z * 2.1) * 1.3);
-        float flow2 = cos(vWorld.x * 3.1 - uTime * 4.0 + vWorld.z * 2.8);
-        float ripple = (flow1 + flow2) * 0.5;
-        vec3 base = mix(uDeepColor, uShallowColor, smoothstep(0.15, 0.85, edge));
-        float sparkle = smoothstep(0.75, 0.96, ripple);
-        float bankFoam = smoothstep(0.72, 0.95, edge + ripple * 0.08);
-        vec3 col = mix(base, uFoamColor, clamp(sparkle * 0.09 + bankFoam * 0.24, 0.0, 1.0));
-        if(abyssWater) {
-          float shine = exp(-abs(vWorld.x + ripple*1.65)*.39);
-          col = mix(uDeepColor,uShallowColor, .15+.42*edge+.11*ripple);
-          col += (shine * (.18 + .58*sparkle) + .38*bankFoam + .1*sparkle) * uFoamColor;
-        }
-        float alpha = mix(0.81, 0.18, smoothstep(0.82, 1.0, edge));
-        gl_FragColor = vec4(col, alpha);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-  const riverMesh = new THREE.Mesh(riverGeo, riverMat);
-  riverMesh.position.y = WATER_LEVEL;
-  scene.add(riverMesh);
+  const bankHeight = shoreHeight(topGeo, ISLAND_RADIUS);
+  const water = buildWater(scene, lowQuality, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight);
+  const riverUniforms = water.uniforms;
+  dressShore(scene, lowQuality, seededRandom(829), bankHeight);
 
   // Lanterns brighten at night on both maps.
   const lanternLights: THREE.PointLight[] = [];
@@ -949,7 +886,9 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     }
   }
 
+  weatherSurfaces(scene, riverUniforms.uFlow.value);
   return {
+    water,
     obstacles,
     getTimePhaseLabel(): TimePhase {
       if (timeOfDay < 0.26 || timeOfDay > 0.88) return 'Day';

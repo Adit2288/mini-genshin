@@ -1,44 +1,201 @@
-/** A recording being played. */
+import cues from './audioCues.json';
+import type { MapId } from './terrain';
+
+type Point = { x: number; z: number };
+type Cue = keyof typeof cues;
+type Channel = 'effects' | 'ambience' | 'voice';
+type Mix = Record<Channel, number>;
+export type Surface = 'grass' | 'stone' | 'wood' | 'wade';
+
 export interface VoiceClip {
   readonly playing: boolean;
-  /** Seconds since it started. */
   readonly time: number;
-  /** How far the mouth is open right now, 0 to 1. */
   level(): number;
   stop(): void;
 }
 
-/**
- * Lightweight Web Audio API synthesizer for Cronic 2.0 combat & wave SFX.
- */
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+const defaults: Mix = { effects: .82, ambience: .6, voice: .83 };
+const channels = Object.keys(defaults) as Channel[];
+
+export function spatialMix(dx: number, dz: number, yaw: number) {
+  const distance = Math.hypot(dx, dz);
+  const side = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+  return {
+    pan: .84 * side / Math.max(2, distance),
+    level: clamp((38 - distance) / 12, 0, 1) / (1 + (distance / 10) ** 2),
+  };
+}
+
+/** A single decoded buffer, short-lived sample voices and two stereo ambience beds. */
 class SoundEngine {
-  private ctx: AudioContext | null = null;
+  private ctx?: AudioContext;
+  private buses?: Record<Channel, GainNode>;
+  private master?: GainNode;
+  private bank?: AudioBuffer;
+  private map: MapId = 'island';
+  private listener = { x: 0, z: 0, yaw: 0 };
+  private mix = { ...defaults };
+  private last = new Map<Cue, { at: number; index: number }>();
+  private active = 0;
+  private stream?: GainNode;
+  private wind?: GainNode;
+  private paused = false;
   muted = false;
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
-    if (!this.ctx && typeof window !== 'undefined') {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
+  constructor() {
+    try {
+      const stored = JSON.parse(localStorage.getItem('cronic.mix') || '{}');
+      for (const key of channels) if (Number.isFinite(stored[key])) this.mix[key] = clamp(stored[key], 0, 1);
+      this.muted = stored.muted === true;
+    } catch { /* Private browsing or a headless test. */ }
   }
 
-  unlock(): void {
-    this.ensureContext();
+  private save() {
+    try { localStorage.setItem('cronic.mix', JSON.stringify({ ...this.mix, muted: this.muted })); } catch {}
+  }
+
+  bindMixer() {
+    for (const key of channels) {
+      const slider = document.querySelector<HTMLInputElement>('#mix-' + key)!;
+      const value = slider.nextElementSibling!;
+      slider.value = String(Math.round(this.mix[key] * 100));
+      value.textContent = slider.value + '%';
+      slider.addEventListener('input', () => {
+        value.textContent = slider.value + '%';
+        this.mix[key] = Number(slider.value) / 100;
+        if (this.buses && this.ctx) this.buses[key].gain.setTargetAtTime(this.mix[key], this.ctx.currentTime, .025);
+        this.save();
+      });
+    }
+  }
+
+  unlock(map?: MapId) {
+    if (map) this.map = map;
+    if (!this.ctx && typeof window !== 'undefined' && window.AudioContext) {
+      let ctx: AudioContext;
+      try { ctx = this.ctx = new AudioContext(); }
+      catch { return; } // Video-only play is still possible on restricted devices.
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.knee.value = 8;
+      limiter.ratio.value = 8;
+      limiter.attack.value = .003;
+      limiter.release.value = .18;
+      this.master = ctx.createGain();
+      this.master.gain.value = this.muted || document.hidden ? 0 : .93;
+      this.master.connect(limiter).connect(ctx.destination);
+      this.buses = { voice: ctx.createGain(), ambience: ctx.createGain(), effects: ctx.createGain() };
+      for (const key of channels) {
+        this.buses[key].gain.value = this.mix[key];
+        this.buses[key].connect(this.master);
+      }
+      // Reflections in the cavern. Outdoor effects stay dry and close.
+      if (this.map === 'enkanomiya') {
+        const delay = ctx.createDelay();
+        delay.delayTime.value = .132;
+        const filter = ctx.createBiquadFilter();
+        filter.frequency.value = 2700;
+        const wet = ctx.createGain();
+        wet.gain.value = .19;
+        this.buses.effects.connect(delay).connect(filter).connect(wet).connect(this.master);
+        wet.connect(delay);
+      }
+      this.loadBank(ctx).catch(() => console.warn('Cronic audio bank unavailable. Check public/audio/foley.mp3.'));
+      document.addEventListener('visibilitychange', () => this.fadeMaster());
+    }
+    if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {});
+  }
+
+  private async loadBank(ctx: AudioContext) {
+    const response = await fetch('./audio/foley.mp3');
+    if (!response.ok) throw new Error('Audio bank missing');
+    this.bank = await ctx.decodeAudioData(await response.arrayBuffer());
+    const bed = (key: 'wind' | 'cave' | 'river') => {
+      const bus = ctx.createGain();
+      bus.gain.value = 0;
+      bus.connect(this.buses!.ambience);
+      const [start, length] = cues[key][0];
+      for (const side of [-1, 1]) {
+        const loop = ctx.createBufferSource();
+        loop.buffer = this.bank!;
+        loop.loop = true;
+        loop.loopStart = start;
+        loop.loopEnd = start + length;
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = side * .85;
+        loop.connect(pan).connect(bus);
+        loop.start(0, start + (side < 0 ? 0 : .39 * length));
+      }
+      return bus;
+    };
+    this.wind = bed(this.map === 'enkanomiya' ? 'cave' : 'wind');
+    this.stream = bed('river');
+  }
+
+  /** Update the mix at a low rate, independently from the frame rate. */
+  private nextMix = 0;
+  listen(at: Point, yaw: number, shore: number, gliding: boolean) {
+    this.listener.x = at.x;
+    this.listener.z = at.z;
+    this.listener.yaw = yaw;
+    if (!this.ctx || !this.wind || !this.stream || this.ctx.currentTime < this.nextMix) return;
+    const now = this.ctx.currentTime;
+    this.nextMix = now + .08;
+    const windVolume = gliding ? .32 : this.map === 'enkanomiya' ? .15 : .115;
+    const riverVolume = .23 * Math.exp(-Math.max(0, shore) / 4.8);
+    this.wind.gain.setTargetAtTime(windVolume, now, .27);
+    this.stream.gain.setTargetAtTime(riverVolume, now, .22);
+  }
+
+  private fadeMaster() {
+    if (!this.ctx || !this.master) return;
+    const level = this.muted || document.hidden ? 0 : this.paused ? .18 : .93;
+    this.master.gain.setTargetAtTime(level, this.ctx.currentTime, .025);
+  }
+
+  setPaused(value: boolean) {
+    this.paused = value;
+    this.fadeMaster();
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.voiceGain) this.voiceGain.gain.value = this.muted ? 0 : 1;
+    this.fadeMaster();
+    this.save();
     return this.muted;
   }
 
-  private noiseBuffer?: AudioBuffer;
-  private voiceGain: GainNode | null = null;
+  private play(key: Cue, gain: number, pitch = 1, at?: Point, pan = 0) {
+    const ctx = this.ctx;
+    if (!ctx || !this.bank || !this.buses || ctx.state !== 'running' || this.muted || this.paused) return;
+    const now = ctx.currentTime;
+    const last = this.last.get(key);
+    // Limit clustered AoE hits, even when several enemies overlap.
+    if (this.active >= 20 || (last && now - last.at < .045)) return;
+    if (at) {
+      const mix = spatialMix(at.x - this.listener.x, at.z - this.listener.z, this.listener.yaw);
+      gain *= mix.level;
+      pan = mix.pan;
+    }
+    if (gain < .006) return;
+    const list = cues[key];
+    let index = Math.floor(Math.random() * list.length);
+    if (index === last?.index) index = (index + 1) % list.length;
+    this.last.set(key, { at: now, index });
+    const [start, length] = list[index];
+    const sample = ctx.createBufferSource();
+    sample.buffer = this.bank;
+    sample.playbackRate.value = pitch * (.95 + Math.random() * .10);
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    const volume = ctx.createGain();
+    volume.gain.value = 1.4 * gain * (.92 + Math.random() * .08);
+    sample.connect(volume).connect(panner).connect(this.buses.effects);
+    this.active++;
+    sample.onended = () => { this.active--; };
+    sample.start(now, start, length);
+  }
 
   /** A recording, or null when there is none. */
   async loadVoice(url: string): Promise<AudioBuffer | null> {
@@ -55,18 +212,23 @@ class SoundEngine {
 
   /** Null when the browser does not allow sound yet, or the game is muted. */
   playVoice(recording: AudioBuffer): VoiceClip | null {
-    const ctx = this.ensureContext();
+    const ctx = this.ctx;
     // A suspended context would blurt the line out later.
-    if (!ctx || ctx.state !== 'running') return null;
+    if (this.muted || !this.buses || !ctx || ctx.state !== 'running') return null;
     const source = ctx.createBufferSource();
     source.buffer = recording;
-    const gain = this.voiceGain = ctx.createGain();
+    const gain = ctx.createGain();
     const meter = ctx.createAnalyser();
     meter.fftSize = 512;
     const wave = new Float32Array(meter.fftSize);
-    source.connect(meter).connect(gain).connect(ctx.destination);
+    source.connect(meter).connect(gain).connect(this.buses.voice);
+    const fx = this.buses.effects.gain;
+    if (this.mix.voice > 0) fx.setTargetAtTime(this.mix.effects * .48, ctx.currentTime, .035);
     let playing = true;
-    source.onended = () => { playing = false; };
+    source.onended = () => {
+      playing = false;
+      fx.setTargetAtTime(this.mix.effects, ctx.currentTime, .16);
+    };
     source.start();
     const started = ctx.currentTime;
     return {
@@ -86,205 +248,35 @@ class SoundEngine {
     };
   }
 
-  private noise(duration: number, startHz: number, endHz: number, volume: number): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    if (!this.noiseBuffer) {
-      this.noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-      const samples = this.noiseBuffer.getChannelData(0);
-      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
-    }
-    const source = ctx.createBufferSource();
-    source.buffer = this.noiseBuffer;
-    source.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    const now = ctx.currentTime;
-    filter.frequency.setValueAtTime(startHz, now);
-    filter.frequency.exponentialRampToValueAtTime(endHz, now + duration);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(volume, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-    source.connect(filter).connect(gain).connect(ctx.destination);
-    source.start(now, Math.random() * 0.5);
-    source.stop(now + duration);
+  playStep(surface: Surface, speed: number, side: number) {
+    this.play(surface, .17 + Math.min(1, speed / 5.2) * .14, 1, undefined, side * .095);
   }
-
-  playStep(surface: 'stone' | 'grass' | 'water'): void {
-    const pitch = 0.9 + Math.random() * 0.2;
-    if (surface === 'water') this.noise(0.23, 740 * pitch, 3200, 0.28);
-    else if (surface === 'stone') this.noise(0.085, 1500 * pitch, 340, 0.19);
-    else this.noise(0.12, 790 * pitch, 260, 0.16);
+  playWater(kind: 'stroke' | 'slosh' | 'plunge', side = 0, at?: Point) {
+    this.play(kind, kind === 'plunge' ? .65 : kind === 'slosh' ? .17 : .35, 1, at, side * .22);
   }
-
-  playSlash(pitch = 1): void {
-    this.noise(0.17, 950 * pitch, 3300 * pitch, 0.3);
+  playLand(speed: number) { this.play('land', clamp(speed / 20, .18, .62)); }
+  playCloth() { this.play('cloth', .21); }
+  playSlash(pitch = 1, at?: Point) { this.play('steel', .54, pitch, at); }
+  playShuriken() { this.play('cast', .43); }
+  playBow(strength = 1) { this.play('loose', .53 * strength, 1.13 - .16 * strength); }
+  playDraw() { this.play('draw', .21); }
+  playArrowHit(at?: Point) { this.play('arrow', .39, 1, at); }
+  playBloom(at?: Point) { this.play('bloom', .4, 1, at); }
+  playHit(electro = false, at?: Point, material?: 'boss' | 'hammer' | 'slime') {
+    const key = material === 'slime' ? 'wade' : material ? 'armour' : 'hit';
+    this.play(key, .62, material === 'hammer' ? .83 : 1, at);
+    if (electro) this.play('crackle', .28, 1, at);
   }
-
-  playShuriken(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(980, now);
-    osc.frequency.exponentialRampToValueAtTime(420, now + 0.09);
-
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.1);
+  playElectroCharged(at?: Point) { this.play('crackle', .37, 1, at); }
+  playBurst() { this.play('burst', .65); }
+  playUltimateCharge(strength = 1, at?: Point) { this.play('charge', .29 + strength * .2, 1.16 - .25 * strength, at); }
+  playUltimateImpact(strength = 1, at?: Point) { this.play('slam', .28 + .58 * strength, 1.12 - .21 * strength, at); }
+  playDash(at?: Point) { this.play('cloth', .49, 1, at); }
+  playWaveClear() { this.play('clear', .31); }
+  playStride(at: Point, heavy: boolean, wet: boolean) {
+    this.play(wet ? 'wade' : heavy ? 'giant' : 'stone', heavy ? .5 : .34, heavy ? .89 : .8, at);
   }
-
-  /** The string snaps and the arrow hisses away. */
-  playBow(strength = 1): void {
-    this.sweep('triangle', 250 + 60 * strength, 95, 0.13, 0.13 * strength);
-    this.noise(0.16, 2600, 700, 0.17 * strength);
-  }
-
-  /** Creak of the limbs as the string is drawn. */
-  playDraw(): void {
-    this.noise(0.12, 420, 900, 0.07);
-  }
-
-  playArrowHit(): void {
-    this.noise(0.07, 1500, 380, 0.17);
-  }
-
-  /** Soft rising chime for nature magic. */
-  playBloom(): void {
-    [523, 659, 784, 1047].forEach((note, i) => this.sweep('sine', note, note * 1.01, 0.35 + i * 0.12, 0.05, 0.03 + i * 0.05));
-  }
-
-  playHit(electro = false): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    this.noise(0.095, electro ? 4300 : 2200, 460, 0.34);
-    osc.type = electro ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(electro ? 360 : 190, now);
-    osc.frequency.exponentialRampToValueAtTime(electro ? 110 : 65, now + 0.09);
-
-    gain.gain.setValueAtTime(electro ? 0.11 : 0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.11);
-  }
-
-  playElectroCharged(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    for (const [offset, freq] of [
-      [0, 680],
-      [0.04, 920],
-      [0.08, 1240],
-    ]) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now + offset);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + offset + 0.08);
-      gain.gain.setValueAtTime(0.075, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.09);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now + offset);
-      osc.stop(now + offset + 0.095);
-    }
-  }
-
-  playBurst(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.38);
-    gain.gain.setValueAtTime(0.22, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.41);
-  }
-
-  private sweep(type: OscillatorType, from: number, to: number, duration: number, volume: number, attack = 0.01): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(from, now);
-    osc.frequency.exponentialRampToValueAtTime(to, now + duration);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(volume, now + attack);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
-  }
-
-  /** Rising rumble while an ultimate gathers. `strength` is 0 to 1. */
-  playUltimateCharge(strength = 1): void {
-    const length = 0.7 + strength * 1.1;
-    this.sweep('sawtooth', 48, 190, length, 0.07 * strength + 0.02, length * 0.8);
-    this.sweep('sine', 180, 760, length, 0.05, length * 0.7);
-    this.noise(length, 160, 1400, 0.1 * strength + 0.03);
-  }
-
-  /** Deep boom when an ultimate lands. */
-  playUltimateImpact(strength = 1): void {
-    this.sweep('sine', 130, 30, 0.35 + strength * 0.7, 0.12 + 0.26 * strength);
-    this.noise(0.25 + strength * 0.55, 1700, 110, 0.14 + 0.28 * strength);
-  }
-
-  playDash(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.exponentialRampToValueAtTime(640, now + 0.08);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.095);
-  }
-
-  playWaveClear(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((freq, idx) => {
-      const t = now + idx * 0.08;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.11, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.24);
-    });
-  }
+  playRattle(at: Point, heavy: boolean) { this.play('rattle', .25, heavy ? .72 : .96, at); }
 }
 
 export const sound = new SoundEngine();

@@ -87,7 +87,7 @@ export class VfxSystem {
   private effects: TimedEffect[] = [];
   private projVec = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene, uiLayer: HTMLElement) {
+  constructor(scene: THREE.Scene, uiLayer: HTMLElement, private ripple?: (p: THREE.Vector3, strength: number) => void) {
     this.scene = scene;
     this.uiLayer = uiLayer;
   }
@@ -233,16 +233,9 @@ export class VfxSystem {
     this.rings.push({ mesh, mat, age: 0, maxAge: duration, maxRadius });
   }
 
-  spawnWaterRipple(point: THREE.Vector3, splash: boolean): void {
-    const geo = new THREE.RingGeometry(0.92, 1, 24);
-    geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xc2e7d9, transparent: true, opacity: 0.4, depthWrite: false });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(point);
-    mesh.position.y += 0.055;
-    this.scene.add(mesh);
-    this.rings.push({ mesh, mat, age: 0, maxAge: 0.65, maxRadius: splash ? 0.94 : 0.61 });
-    if (splash) this.spawnParticles(point, 0xb6ded8, 5, 1.8);
+  spawnWaterRipple(point: THREE.Vector3, splash: boolean, strength = .7): void {
+    this.ripple?.(point, splash ? 1.62 : strength);
+    if (splash || strength > .8) this.spawnParticles(point, 0xa8e2ef, splash ? 10 : 3, splash ? 2.6 : 1.25);
   }
 
   spawnLightning(from: THREE.Vector3, to: THREE.Vector3, color = 0xc084fc): void {

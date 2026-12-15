@@ -12,7 +12,8 @@ import { ATTACKS, approach, canCancel, DASH_DURATION, INPUT_BUFFER } from './com
 import type { AttackKind } from './combat';
 export type { AttackKind } from './combat';
 import { createToonMaterial } from './toon';
-import { getGroundHeight, getBridgeDeckHeight, inTown, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
+import { isSanctuaryPaved } from './wisteria';
+import { getActiveMap, isEnkanomiyaPaved, getGroundHeight, getBridgeDeckHeight, inTown, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
 import { ShurikenHitCallback, VfxSystem } from './vfx';
 import { sound } from './audio';
 
@@ -79,7 +80,9 @@ export class PlayerController {
   private hurtGrace = 0;
 
   waterState: 'dry' | 'wade' | 'swim' = 'dry';
-  private stride = 0;
+  private contactClock = 0;
+  private waterEntryLift = 0;
+  private locomotionSpeed = 0;
   private velY = 0;
   private grounded = true;
   private animTime = 0;
@@ -98,6 +101,8 @@ export class PlayerController {
   private bufferTimer = 0;
   private weaponSocket = new THREE.Group();
   private turnLean = 0;
+  private leanedChest?: THREE.Object3D;
+  private chestBase = new THREE.Quaternion();
   private footRestHeight = 0.07;
 
   get isDefeated(): boolean { return this.deathTimer > 0; }
@@ -277,7 +282,7 @@ export class PlayerController {
 
   /** Keep the fist closed round the bow, turn to the target, and pull the string. */
   private updateBow(dt: number): void {
-    if (!this.bow) return;
+    if (!this.bow || this.waterState === 'swim') return;
     for (const [node, turn] of this.gripPose) node.quaternion.copy(turn);
     const draw = this.stage ? (this.stage.draw ? [0, 1] : undefined) : this.actionKind === 'none' ? undefined : this.hero.attacks[this.actionKind].draw;
     const progress = this.actionTimer / Math.max(0.01, this.actionDuration);
@@ -648,6 +653,7 @@ export class PlayerController {
     if (this.waterState === 'swim') return;
     if (this.isDefeated || this.hurtTimer > 0 || this.dashTimer > 0 || this.actionKind !== 'none') return;
     if (this.grounded) {
+      sound.playCloth();
       this.velY = 8.6;
       this.grounded = false;
       this.gliding = false;
@@ -655,6 +661,7 @@ export class PlayerController {
     } else if (this.stamina > 12) {
       // Toggle Wind Glider while airborne!
       this.gliding = !this.gliding;
+      if (this.gliding) sound.playCloth();
       if (this.gliding) this.velY = Math.max(this.velY, -1.2);
     }
   }
@@ -676,7 +683,11 @@ export class PlayerController {
       from ? this.position.z - from.z : -Math.cos(this.facingYaw)).normalize().multiplyScalar(4);
     this.hurtTimer = amount >= 200 ? 0.6 : 0.34;
     const reaction = amount >= 200 ? 'stagger' : 'hurt';
-    this.playClip(reaction, 0.04, (this.actions[reaction]?.getClip().duration ?? this.hurtTimer) / this.hurtTimer, true);
+    if (this.waterState === 'swim') {
+      this.playClip('tread', .19);
+      sound.playWater('slosh');
+      vfx.spawnWaterRipple(this.position.clone().setY(WATER_LEVEL), false, .97);
+    } else this.playClip(reaction, .04, (this.actions[reaction]?.getClip().duration ?? this.hurtTimer) / this.hurtTimer, true);
     sound.playHit(false);
     vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), `-${amount}`, 'player-hit');
     if (this.hp === 0) {
@@ -730,6 +741,12 @@ export class PlayerController {
     vfx: VfxSystem
   ): ActiveHitEvent | null {
     dt = Math.min(0.05, Math.max(0, dt));
+    // Restore the sampled pose first. Three skips writing identical keyframes,
+    // so an additive lean would otherwise accumulate during a long turn.
+    if (this.leanedChest) {
+      this.leanedChest.quaternion.copy(this.chestBase);
+      this.leanedChest = undefined;
+    }
     this.animTime += dt;
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     this.landingTimer = Math.max(0, this.landingTimer - dt);
@@ -743,6 +760,7 @@ export class PlayerController {
         this.hp = this.maxHp;
         this.position.set(0, getGroundHeight(0, 22), 22);
         this.waterState = 'dry';
+        this.waterEntryLift = 0;
         this.weaponSocket.visible = this.bowSocket.visible = true;
         this.velY = 0;
         this.knockVelocity.set(0, 0, 0);
@@ -793,6 +811,7 @@ export class PlayerController {
       }
     }
 
+    const startX = this.position.x, startZ = this.position.z;
     let emittedHit: ActiveHitEvent | null = null;
     const wantsMove = moveInput.lengthSq() > 0.001;
     if (this.dashTimer > 0) {
@@ -803,15 +822,18 @@ export class PlayerController {
     } else {
       const canMove = this.actionKind === 'none' && this.hurtTimer <= 0;
       const input = moveInput.clone().clampLength(0, 1);
-      const targetSpeed = this.hero.speed * (this.waterState === 'swim' ? 2.45 : this.waterState === 'wade' ? 2.9 : this.gliding ? 7.2 : 5.2);
-      const acceleration = wantsMove && canMove ? 32 : 42;
+      const afloat = this.waterState === 'swim';
+      const stroke = (this.actions.swim?.time ?? this.animTime) / 1.34;
+      const pace = 2.35 + .19 * Math.sin(stroke * Math.PI * 4 - .75);
+      const targetSpeed = this.hero.speed * (afloat ? pace : this.waterState === 'wade' ? 2.9 : this.gliding ? 7.2 : 5.2);
+      const acceleration = afloat ? (wantsMove ? 7.2 : 5.8) : wantsMove && canMove ? 32 : 42;
       this.horizontalVelocity.x = approach(this.horizontalVelocity.x, canMove ? input.x * targetSpeed : 0, acceleration * dt);
       this.horizontalVelocity.z = approach(this.horizontalVelocity.z, canMove ? input.z * targetSpeed : 0, acceleration * dt);
       this.position.addScaledVector(this.horizontalVelocity, dt);
       if (wantsMove && canMove) {
         const targetYaw = Math.atan2(moveInput.x, moveInput.z);
         const diff = Math.atan2(Math.sin(targetYaw - this.facingYaw), Math.cos(targetYaw - this.facingYaw));
-        this.facingYaw += diff * (1 - Math.exp(-16 * dt));
+        this.facingYaw += diff * (1 - Math.exp(-(afloat ? 7.5 : 16) * dt));
         this.turnLean = THREE.MathUtils.damp(this.turnLean, THREE.MathUtils.clamp(-diff * 0.12, -0.13, 0.13), 12, dt);
       } else this.turnLean = THREE.MathUtils.damp(this.turnLean, 0, 12, dt);
       if (this.actionKind !== 'none') {
@@ -830,7 +852,7 @@ export class PlayerController {
     }
     this.position.addScaledVector(this.knockVelocity, dt);
     this.knockVelocity.multiplyScalar(Math.exp(-13 * dt));
-    const isMoving = this.horizontalVelocity.lengthSq() > 0.04;
+
 
     // Clamp to island & obstacles
     const distFromCenter = Math.hypot(this.position.x, this.position.z);
@@ -853,13 +875,26 @@ export class PlayerController {
       }
     }
 
+    // A swimmer approaching the side of a bridge cannot climb through the deck.
+    if (this.waterState !== 'dry' && getBridgeDeckHeight(this.position.x, this.position.z) !== null &&
+        getBridgeDeckHeight(startX, startZ) === null && this.position.y < WATER_LEVEL + .2) {
+      this.position.x = startX;
+      this.horizontalVelocity.x = 0;
+    }
     const { x, z } = this.position;
+    const displacement = Math.hypot(x - startX, z - startZ);
+    const actual = Math.min(this.speed, displacement / Math.max(.0001, dt));
+    this.locomotionSpeed = THREE.MathUtils.damp(this.locomotionSpeed, actual, 24, dt);
+    const isMoving = this.speed > .18 && this.locomotionSpeed > .12;
     const depth = riverDepth(x, z);
     const previous = this.waterState;
-    const touching = depth > 0.07 && this.position.y < WATER_LEVEL + 0.12;
+    const touching = this.velY <= 0 && depth > (previous === 'dry' ? .07 : .04) && this.position.y < WATER_LEVEL + 0.12;
+    const impactSpeed = -this.velY;
+    this.waterEntryLift = Math.max(0, this.waterEntryLift - dt * 4.2);
     this.waterState = !touching ? 'dry' : depth > (previous === 'swim' ? 0.87 : 1.02) ? 'swim' : 'wade';
     const swimming = this.waterState === 'swim';
     if (swimming && previous !== 'swim') {
+      this.waterEntryLift = THREE.MathUtils.clamp(this.position.y - WATER_LEVEL + .88, 0, .95);
       this.cancelAttack();
       this.dashTimer = 0;
       this.bufferedCommand = null;
@@ -889,20 +924,18 @@ export class PlayerController {
       this.grounded = true;
       this.gliding = false;
       if (!touching && !wasGrounded && this.hurtTimer <= 0 && this.actionKind === 'none') {
+        if (impactSpeed > 2) sound.playLand(impactSpeed);
         this.landingTimer = 0.18;
         this.playClip('land', 0.05, (this.actions.land?.getClip().duration ?? 0.24) / 0.24, true);
       }
     }
 
-    const enteredWater = previous === 'dry' && touching;
-    if (this.grounded && isMoving) this.stride += this.speed * dt;
-    if (enteredWater || (this.grounded && this.stride >= (swimming ? 1.45 : 1.15))) {
-      this.stride = 0;
-      if (touching) {
-        const point = new THREE.Vector3(x, WATER_LEVEL, z);
-        vfx.spawnWaterRipple(point, enteredWater);
-        sound.playStep('water');
-      } else sound.playStep(inTown(x,z) || getBridgeDeckHeight(x, z) !== null ? 'stone' : 'grass');
+    if (touching && previous === 'dry') {
+      const plunge = swimming || impactSpeed > 3;
+      vfx.spawnWaterRipple(new THREE.Vector3(x, WATER_LEVEL, z), plunge);
+      sound.playWater(plunge ? 'plunge' : 'slosh');
+    } else if (!touching && previous !== 'dry') {
+      sound.playWater('slosh');
     }
 
     this.gliderMesh.visible = this.gliding;
@@ -916,6 +949,12 @@ export class PlayerController {
       const fwd = new THREE.Vector3(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
 
       const spec = this.hero.attacks[this.actionKind];
+      // The leading air rush peaks at the damage marker, not after it.
+      const sweepAt = spec.duration * spec.contact - .1;
+      if (!this.bow && (this.actionKind.startsWith('combo') || this.actionKind === 'skillE') &&
+          this.actionTimer - dt < sweepAt && this.actionTimer >= sweepAt) {
+        sound.playSlash(this.actionKind === 'combo3' ? .85 : 1.1);
+      }
       if (this.actionKind === 'ultimate') {
         const tick = HERO_ULTIMATE.ticks[this.ultimateTick];
         if (tick !== undefined && progress >= tick) {
@@ -950,7 +989,6 @@ export class PlayerController {
         if (this.actionKind === 'shuriken') sound.playShuriken();
         else if (this.actionKind === 'burstQ') sound.playBurst();
         else if (this.actionKind === 'ultimate') sound.playUltimateImpact(1);
-        else sound.playSlash(this.actionKind === 'combo3' ? 0.85 : 1.1);
         if (this.actionKind === 'combo1') {
           vfx.spawnSlashArc(this.position, this.facingYaw, 0.14, 0x38bdf8, 1.8, 0.22, false);
           emittedHit = {
@@ -1053,38 +1091,80 @@ export class PlayerController {
     // Drive real retargeted AnimationMixer
     if (this.mixer && this.vrm) {
       if (this.actionKind === 'none' && this.dashTimer <= 0 && this.hurtTimer <= 0 && this.landingTimer <= 0) {
-        if (swimming) this.playClip('swim', 0.18, isMoving ? 1 : 0.45);
+        if (swimming) {
+          if (isMoving) this.playClip('swim', .26, .66 + .34 * this.locomotionSpeed / 2.35);
+          else this.playClip('tread', .32);
+        }
         else if (this.gliding) this.playClip('glide', 0.16);
         else if (!this.grounded) this.playClip(this.velY > 0 ? 'jump' : 'fall', 0.12);
         else if (isMoving) {
-          const speed = this.horizontalVelocity.length();
+          const speed = this.locomotionSpeed;
           const key = this.waterState === 'wade' || speed < 2.4 ? 'walk' : 'run';
-          this.playClip(key, 0.14, speed / (key === 'walk' ? 1.8 : 4.3));
+          this.playClip(key, previous === 'swim' ? .23 : .14, speed / (key === 'walk' ? 1.8 : 4.3));
         } else this.playClip('idle', 0.18);
       }
+      const action = this.currentClipKey && this.actions[this.currentClipKey];
+      const before = action ? action.time / action.getClip().duration : 0;
       this.mixer.update(dt);
+      const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
+      if (chest && this.actionKind === 'none' && this.grounded && this.hurtTimer <= 0) {
+        this.leanedChest = chest;
+        this.chestBase.copy(chest.quaternion);
+        chest.rotateZ(this.turnLean);
+      }
       this.updateBow(dt);
+      if (action) this.onContact(before, action.time / action.getClip().duration, actual, vfx);
       // Float while the storm gathers, and come down with the blade.
       const spec = this.hero.attacks.ultimate;
       const leaping = this.bow !== null && this.actionKind === 'skillE' && this.actionTimer < this.actionDuration * 0.55;
       const floating = leaping || (this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16);
       const body = this.vrm.scene;
       body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, leaping ? 6 : floating ? 4 : this.actionKind === 'skillE' ? 9 : 22, dt);
-      if (body.position.y < 0.002) body.position.y = 0;
+      if (this.waterEntryLift > 0) body.position.y = this.waterEntryLift;
+      else if (body.position.y < 0.002) body.position.y = 0;
       if (!swimming && body.position.y === 0) this.groundFeet();
-      const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
-      if (chest && this.actionKind === 'none' && this.grounded && this.hurtTimer <= 0) {
-        chest.rotateZ(this.turnLean);
-      }
       this.costume?.update(dt);
       this.vrm.update(dt);
     } else {
       this.animateFallback(isMoving);
-      if (swimming) this.fbBody.rotation.x = 0.92;
+      if (swimming) this.fbBody.rotation.x = isMoving ? 1.18 : .16;
+      const before = this.contactClock;
+      this.contactClock = (before + dt * (swimming ? .78 : actual / 3.8)) % 1;
+      this.onContact(before, this.contactClock, actual, vfx);
     }
 
     // Rain and blessings strike on their own clock, one per frame.
     return emittedHit ?? this.delayedHits.shift() ?? null;
+  }
+
+  /** Clip phases measured on the bundled rig. Catch crossings even at a low FPS. */
+  private onContact(before: number, after: number, speed: number, vfx: VfxSystem) {
+    if (!this.grounded || this.hurtTimer > 0 || this.actionKind !== 'none' || this.dashTimer > 0) return;
+    const key = this.currentClipKey;
+    const swim = this.waterState === 'swim';
+    const tread = key === 'tread' || (!this.vrm && swim && speed < .18);
+    if (!tread && speed < .18) return;
+    if (this.vrm && key !== 'walk' && key !== 'run' && key !== 'swim' && key !== 'tread') return;
+    const crossed = (f: number) => before > after ? f > before || f <= after : f > before && f <= after;
+    const phase = tread ? .24 : swim ? .92 : key === 'walk' ? .02 : .065;
+    const side = crossed(phase) ? 1 : crossed((phase + .5) % 1) ? -1 : 0;
+    if (!side) return;
+    const { x, z } = this.position;
+    if (this.waterState !== 'dry') {
+      const at = this.position.clone();
+      const bone = swim ? (side === 1 ? 'leftHand' : 'rightHand') : (side === 1 ? 'leftFoot' : 'rightFoot');
+      this.vrm?.humanoid.getNormalizedBoneNode(bone)?.getWorldPosition(at);
+      at.y = WATER_LEVEL;
+      vfx.spawnWaterRipple(at, false, tread ? .34 : swim ? .98 : .63);
+      if (swim) sound.playWater(tread ? 'slosh' : 'stroke', -side);
+      else sound.playStep('wade', speed, -side);
+      return;
+    }
+    const map = getActiveMap();
+    const deck = getBridgeDeckHeight(x,z) !== null;
+    const paved = deck || inTown(x,z) || (map === 'enkanomiya' && isEnkanomiyaPaved(x,z))
+      || (map === 'wisteria' && isSanctuaryPaved(x,z));
+    sound.playStep(deck && map === 'wisteria' ? 'wood' : paved ? 'stone' : 'grass', speed, -side);
   }
 
   /** Root-height correction keeps in-place clips grounded on different VRM proportions. */

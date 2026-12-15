@@ -106,24 +106,30 @@ export function getStoneTexture(): THREE.CanvasTexture {
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#9ca3af';
+  // Stagger the masonry joints across the tile boundary. Small chips and
+  // warmer upper bevels catch the light without adding geometry to each block.
+  ctx.fillStyle = '#55595f';
   ctx.fillRect(0, 0, 256, 256);
-
-  for (let i = 0; i < 180; i++) {
-    const x = Math.random() * 256;
-    const y = Math.random() * 256;
-    const w = 10 + Math.random() * 32;
-    const h = 8 + Math.random() * 24;
-    ctx.fillStyle = i % 4 === 0 ? 'rgba(104, 159, 78, 0.28)' : 'rgba(75, 85, 99, 0.2)';
-    ctx.fillRect(x, y, w, h);
-  }
-  ctx.strokeStyle = 'rgba(55, 65, 81, 0.35)';
-  ctx.lineWidth = 2;
-  for (let y = 32; y < 256; y += 48) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(256, y);
-    ctx.stroke();
+  for (let row=0; row<4; row++) {
+    for (let column=-1; column<2; column++) {
+      const x = column*128 + row%2*64, y = row*64;
+      const light = 64 + Math.random()*7;
+      const gradient = ctx.createLinearGradient(0,y,0,y+64);
+      gradient.addColorStop(0, '#e4dec9');
+      gradient.addColorStop(.06, 'hsl(206 7% '+light+'%)');
+      gradient.addColorStop(.92, 'hsl(211 9% '+(light-7)+'%)');
+      gradient.addColorStop(1, '#656873');
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.roundRect(x+1,y+1,126,62,4);
+      ctx.fill();
+      for(let k=0;k<36;k++) {
+        ctx.fillStyle = k%3 ? 'rgba(56,59,67,.12)' : 'rgba(220,226,198,.16)';
+        ctx.beginPath();
+        ctx.ellipse(x+6+Math.random()*116,y+4+Math.random()*55,Math.random()*5+.1,Math.random()*2+.1,0,0,Math.PI*2);
+        ctx.fill();
+      }
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);

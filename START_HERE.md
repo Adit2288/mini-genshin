@@ -17,7 +17,14 @@ On a lower-spec PC, click **Graphics · High** on the menu to switch to **Perfor
 
 http://127.0.0.1:5173/?map=enkanomiya&quality=low
 
-This disables real-time shadows and the bloom pass and limits pixel density. It does not reduce the character animation quality. Performance still depends on the device and browser.
+Performance skips the extra reflection, shadow and bloom passes and limits pixel density. You still get the same character animation, moving water, ripples and soft shadows beneath the characters. Performance still depends on the device and browser.
+
+## Try the new sound and movement
+
+1. Choose Wisteria Peak. Walk from the grass onto the red bridge and listen for the change to hollow wooden steps. The sound of the current grows as you approach.
+2. Leave the bridge at either end and enter the water from the bank. Shallow water slows you down. Swim with the usual movement keys and release them to tread water. Reach the shallows to stand and use your abilities again.
+3. Approach a Gate Warden and turn the camera. Its footsteps and armour should change sides in headphones. Watch the warning circle, then listen for the impact as the swing lands.
+4. Press **Esc** and adjust **Effects**, **Ambience** and **Voices**. Press **M** to mute everything. The browser remembers the levels and mute setting for this site. If audio is silent when opening a map link, click inside the game first.
 
 ## Heroes
 

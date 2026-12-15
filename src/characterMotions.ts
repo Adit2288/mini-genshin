@@ -1,13 +1,14 @@
+import { waterMotion } from './swimming';
 import * as THREE from 'three';
 import { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import motionData from './motions.json';
 
-export type MotionKey = keyof typeof motionData.clips | 'throw' | 'cast' | 'hurt' | 'stagger' | 'death' | 'fall' | 'glide' | 'land' | 'swim' | 'guard';
+export type MotionKey = keyof typeof motionData.clips | 'throw' | 'cast' | 'hurt' | 'stagger' | 'death' | 'fall' | 'glide' | 'land' | 'swim' | 'tread' | 'guard';
 export type CharacterClips = Record<MotionKey, THREE.AnimationClip>;
 /** Euler angles or a finished rotation, in the T-pose's own axes. */
 export type Pose = Partial<Record<VRMHumanBoneName, [number, number, number] | THREE.Quaternion>>;
 export type PoseFrame = { time: number; pose: Pose; drop?: number };
-export const LOOPING_MOTIONS = new Set<MotionKey>(['idle', 'walk', 'run', 'fall', 'glide', 'swim', 'guard']);
+export const LOOPING_MOTIONS = new Set<MotionKey>(['idle', 'walk', 'run', 'fall', 'glide', 'swim', 'tread', 'guard']);
 
 /** Original supplemental keyframes, authored in the normalized humanoid T-pose. */
 const guard: Pose = {
@@ -20,18 +21,8 @@ const guard: Pose = {
 function supplemental(): Record<string, PoseFrame[]> {
   const rest = { ...guard };
   return {
-    swim: [0, 0.25, 0.5, 0.75, 1].map(time => {
-      const stroke = Math.sin(time * Math.PI * 2);
-      const reach = Math.cos(time * Math.PI * 2);
-      return { time: time * 1.4, pose: {
-        hips: [1.02, 0, 0.09 * stroke], neck: [-0.52, 0, 0],
-        leftUpperArm: [-0.35, -0.8 * reach, -0.3 - 0.4 * stroke],
-        rightUpperArm: [-0.35, -0.8 * reach, 0.3 - 0.4 * stroke],
-        leftLowerArm: [0, -0.7 + 0.3 * stroke, 0], rightLowerArm: [0, 0.7 + 0.3 * stroke, 0],
-        leftUpperLeg: [0.22 * stroke, 0, -0.07], rightUpperLeg: [-0.22 * stroke, 0, 0.07],
-        leftLowerLeg: [0.23 - 0.18 * stroke, 0, 0], rightLowerLeg: [0.23 + 0.18 * stroke, 0, 0],
-      } };
-    }),
+    swim: waterMotion(false),
+    tread: waterMotion(true),
     guard: [0, 0.8, 1.6].map(time => ({ time, drop: time === 0.8 ? -0.09 : -0.07, pose: {
       ...rest, chest: [0.12, -0.23, 0], rightUpperArm: [-0.36, -0.32, 0.78],
       rightLowerArm: [0, 0.92, 0.25], leftUpperLeg: [-0.26, 0, -0.14],
