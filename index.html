@@ -104,6 +104,9 @@
         <div id="ultimate-hint" class="ultimate-hint"></div>
       </div>
 
+      <!-- What a villain says -->
+      <div id="villain-line" class="villain-line" aria-live="polite"></div>
+
       <!-- Bottom Center: Clean Genshin-Style Player HP & Stamina -->
       <div class="player-bars">
         <div class="bar-row">
@@ -161,6 +164,7 @@
         <button id="pause-home" type="button">Main menu<small>Change hero or map. Ends this run.</small></button>
         <button id="pause-restart" type="button">Restart<small>Same hero and map, from wave 1.</small></button>
         <button id="pause-controls" type="button">Controls</button>
+        <button id="pause-scenes" type="button">Ultimate scenes: on</button>
         <button id="pause-sound" type="button">Sound: on</button>
         <div class="mix-panel" role="group" aria-label="Audio levels">
           <label>Effects<input id="mix-effects" type="range" min="0" max="100" /><output></output></label>
@@ -179,6 +183,15 @@
       </div>
       <div id="intro-line" class="intro-line" aria-live="polite"></div>
       <div class="intro-skip">Press any key to skip</div>
+    </div>
+
+    <!-- The scene that opens an ultimate -->
+    <div id="cut-in" class="cut-in hidden">
+      <div class="cut-in-lines"></div>
+      <div id="cut-in-name" class="cut-in-name"></div>
+      <div id="cut-in-line" class="intro-line" aria-live="polite"></div>
+      <div class="intro-skip">X to skip</div>
+      <div class="cut-in-flash"></div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

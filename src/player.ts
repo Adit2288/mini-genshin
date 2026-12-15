@@ -13,10 +13,12 @@ import type { AttackKind } from './combat';
 export type { AttackKind } from './combat';
 import { createToonMaterial } from './toon';
 import { isSanctuaryPaved } from './wisteria';
-import { getActiveMap, isEnkanomiyaPaved, getGroundHeight, getBridgeDeckHeight, inTown, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
+import { getActiveMap, isEnkanomiyaPaved, getGroundHeight, getBridgeDeckHeight, inTown, lavaExit, lavaShore, riverDepth, WATER_LEVEL, ISLAND_RADIUS, Obstacle } from './world';
 import { ShurikenHitCallback, VfxSystem } from './vfx';
 import { sound } from './audio';
 
+/** Share of full health lost per touch, and seconds in the air afterwards. */
+const LAVA = { share: 0.1, flight: 0.7 };
 
 export interface ActiveHitEvent {
   kind: AttackKind;
@@ -34,7 +36,7 @@ export interface ActiveHitEvent {
   root?: number;
 }
 
-type ClipKey = MotionKey | BowMotion | 'crouch' | 'poise' | 'greet';
+type ClipKey = MotionKey | BowMotion | 'crouch' | 'poise' | 'greet' | 'vow';
 
 /** What an entrance controls while it plays. */
 export interface StageDirections {
@@ -46,6 +48,8 @@ export interface StageDirections {
   /** 0 to 1. */
   mouth: number;
   smile: number;
+  /** Eyelids: 0 open, 1 closed. */
+  shut: number;
 }
 
 export class PlayerController {
@@ -85,6 +89,8 @@ export class PlayerController {
   private locomotionSpeed = 0;
   private velY = 0;
   private grounded = true;
+  /** Thrown out of the lava, along an arc to safe ground. */
+  private hurled: { from: THREE.Vector3; to: THREE.Vector3; t: number } | null = null;
   private animTime = 0;
 
   // VRM + real retargeted AnimationMixer
@@ -591,6 +597,29 @@ export class PlayerController {
     this.ultimateCharge = Math.min(100, this.ultimateCharge + amount);
   }
 
+  /** The point of the sword, or above the hero's head without one. */
+  bladeTip(): THREE.Vector3 {
+    const blade = this.attachedKatana;
+    if (!blade) return this.position.clone().setY(this.position.y + 2);
+    this.group.updateMatrixWorld(true);
+    // The corner furthest from the hand, measured in the blade's own space.
+    const toLocal = blade.matrixWorld.clone().invert();
+    const box = new THREE.Box3(), part = new THREE.Box3();
+    blade.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.computeBoundingBox();
+      box.union(part.copy(mesh.geometry.boundingBox!).applyMatrix4(new THREE.Matrix4().multiplyMatrices(toLocal, mesh.matrixWorld)));
+    });
+    const tip = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+    const axis = size.x > size.y && size.x > size.z ? 'x' : size.y > size.z ? 'y' : 'z';
+    tip[axis] = Math.abs(box.max[axis]) > Math.abs(box.min[axis]) ? box.max[axis] : box.min[axis];
+    return tip.applyMatrix4(blade.matrixWorld);
+  }
+
+  /** Plays the scene before an ultimate. It must call `cast` when it is over. */
+  openUltimate: ((cast: () => void) => void) | null = null;
+
   /** Strikes the target, or the ground ahead when there is none in reach. */
   triggerUltimate(vfx: VfxSystem, targetPos?: THREE.Vector3 | null): boolean {
     if (this.ultimateCharge < 100 || this.isDefeated) return false;
@@ -599,6 +628,13 @@ export class PlayerController {
       this.buffer(() => this.triggerUltimate(vfx, target));
       return false;
     }
+    const target = this.keep(targetPos);
+    if (this.openUltimate) this.openUltimate(() => this.castUltimate(vfx, target));
+    else this.castUltimate(vfx, target);
+    return true;
+  }
+
+  private castUltimate(vfx: VfxSystem, targetPos?: THREE.Vector3 | null): void {
     const spec = this.hero.attacks.ultimate;
     const inReach = targetPos && Math.hypot(targetPos.x - this.position.x, targetPos.z - this.position.z) < (this.bow ? 20 : 12);
     if (inReach) this.faceToward(targetPos);
@@ -618,7 +654,6 @@ export class PlayerController {
       vfx.addEffect((scene) => new Worldtree(scene, center, spec.range, spec.duration * spec.draw![1], spec.duration * spec.contact, () => this.muzzle(), vfx));
     } else vfx.addEffect((scene) => new Heavenfall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, this.katanaTemplate, vfx));
     sound.playUltimateCharge(1);
-    return true;
   }
 
   triggerDash(moveDir: THREE.Vector3, vfx: VfxSystem): boolean {
@@ -701,16 +736,42 @@ export class PlayerController {
     return true;
   }
 
-  beginIntro(): void {
-    this.stage = { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0 };
+  /** Lava burns, whatever the hero was doing, and throws the hero back onto dry ground. */
+  private burnInLava(vfx: VfxSystem): void {
+    const at = this.position.clone().setY(WATER_LEVEL);
+    const exit = lavaExit(at.x, at.z, 1.7);
+    this.iFrameTimer = 0;
+    this.takeDamage(Math.round(this.maxHp * LAVA.share), vfx, at);
+    this.knockVelocity.set(0, 0, 0);
+    this.horizontalVelocity.set(0, 0, 0);
+    this.velY = 0;
+    this.hurled = { from: this.position.clone(), to: new THREE.Vector3(exit.x, getGroundHeight(exit.x, exit.z), exit.z), t: 0 };
+    this.hurtTimer = Math.max(this.hurtTimer, LAVA.flight);
+    this.iFrameTimer = LAVA.flight + 0.9;
+    this.hurtGrace = 0;
+    vfx.spawnWaterRipple(at, true);
+    sound.playSizzle();
   }
 
-  endIntro(): void {
+  private flyFromLava(dt: number): void {
+    const h = this.hurled!;
+    h.t = Math.min(1, h.t + dt / LAVA.flight);
+    this.position.lerpVectors(h.from, h.to, h.t);
+    this.position.y += Math.sin(h.t * Math.PI) * 2.4;
+    this.grounded = h.t === 1;
+    if (h.t === 1) this.hurled = null;
+  }
+
+  beginIntro(): void {
+    this.stage = { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0, shut: 0 };
+  }
+
+  endIntro(idle = true): void {
     if (!this.stage) return;
-    Object.assign(this.stage, { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0 });
+    Object.assign(this.stage, { lift: 0, hidden: false, draw: false, mouth: 0, smile: 0, shut: 0 });
     this.updateStage(this.stage, 0);
     this.stage = null;
-    this.playClip('idle', 0.3);
+    if (idle) this.playClip('idle', 0.3);
   }
 
   /** Plays a motion on stage. */
@@ -731,6 +792,8 @@ export class PlayerController {
     face?.setValue('aa', stage.mouth * 0.75);
     face?.setValue('oh', stage.mouth * (1 - stage.mouth) * 0.8);
     face?.setValue('relaxed', stage.smile * (1 - 0.6 * stage.mouth));
+    // The costume's own blinking otherwise stays in charge.
+    if (stage.shut > 0 || !this.costume) face?.setValue('blink', stage.shut);
     this.vrm.update(dt);
   }
 
@@ -750,6 +813,8 @@ export class PlayerController {
     this.animTime += dt;
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     this.landingTimer = Math.max(0, this.landingTimer - dt);
+    const flying = this.hurled !== null;
+    if (flying) this.flyFromLava(dt);
     if (this.deathTimer > 0) {
       this.deathTimer = Math.max(0, this.deathTimer - dt);
       this.mixer?.update(dt);
@@ -761,6 +826,7 @@ export class PlayerController {
         this.position.set(0, getGroundHeight(0, 22), 22);
         this.waterState = 'dry';
         this.waterEntryLift = 0;
+        this.hurled = null;
         this.weaponSocket.visible = this.bowSocket.visible = true;
         this.velY = 0;
         this.knockVelocity.set(0, 0, 0);
@@ -850,6 +916,7 @@ export class PlayerController {
         this.position.addScaledVector(forward, spec.advance * (ease(newPhase) - ease(oldPhase)));
       }
     }
+    if (flying) this.knockVelocity.set(0, 0, 0);
     this.position.addScaledVector(this.knockVelocity, dt);
     this.knockVelocity.multiplyScalar(Math.exp(-13 * dt));
 
@@ -862,7 +929,7 @@ export class PlayerController {
       this.position.x *= ratio;
       this.position.z *= ratio;
     }
-    for (const obs of obstacles) {
+    if (!flying) for (const obs of obstacles) {
       const dx = this.position.x - obs.x;
       const dz = this.position.z - obs.z;
       const minD = obs.radius + 0.45;
@@ -888,7 +955,9 @@ export class PlayerController {
     const isMoving = this.speed > .18 && this.locomotionSpeed > .12;
     const depth = riverDepth(x, z);
     const previous = this.waterState;
-    const touching = this.velY <= 0 && depth > (previous === 'dry' ? .07 : .04) && this.position.y < WATER_LEVEL + 0.12;
+    const inLava = !flying && lavaShore(x, z) < 0 && depth > 0.1 && this.position.y < WATER_LEVEL + 0.1;
+    if (inLava) this.burnInLava(vfx);
+    const touching = !flying && !inLava && this.velY <= 0 && depth > (previous === 'dry' ? .07 : .04) && this.position.y < WATER_LEVEL + 0.12;
     const impactSpeed = -this.velY;
     this.waterEntryLift = Math.max(0, this.waterEntryLift - dt * 4.2);
     this.waterState = !touching ? 'dry' : depth > (previous === 'swim' ? 0.87 : 1.02) ? 'swim' : 'wade';
@@ -909,16 +978,17 @@ export class PlayerController {
       this.position.y = groundY;
     }
     const wasGrounded = this.grounded;
-    this.grounded = false;
-    if (this.gliding) {
+    if (!flying && !inLava) this.grounded = false;
+    if (flying || inLava) this.velY = 0;
+    else if (this.gliding) {
       this.velY = Math.max(-2.2, this.velY - 4.5 * dt);
     } else {
       this.velY -= 21 * dt;
     }
     this.position.y += this.velY * dt;
     // Follow small downhill steps without restarting the landing animation.
-    const followSlope = wasGrounded && this.velY <= 0 && this.position.y - groundY <= 0.25;
-    if (this.position.y <= groundY || followSlope) {
+    const followSlope = !flying && !inLava && wasGrounded && this.velY <= 0 && this.position.y - groundY <= 0.25;
+    if (!flying && !inLava && (this.position.y <= groundY || followSlope)) {
       this.position.y = groundY;
       this.velY = 0;
       this.grounded = true;
@@ -988,7 +1058,11 @@ export class PlayerController {
         }
         if (this.actionKind === 'shuriken') sound.playShuriken();
         else if (this.actionKind === 'burstQ') sound.playBurst();
-        else if (this.actionKind === 'ultimate') sound.playUltimateImpact(1);
+        else if (this.actionKind === 'ultimate') {
+          sound.playUltimateImpact(1);
+          if (this.bow) sound.playWorldtree();
+          else sound.playThunder(1);
+        }
         if (this.actionKind === 'combo1') {
           vfx.spawnSlashArc(this.position, this.facingYaw, 0.14, 0x38bdf8, 1.8, 0.22, false);
           emittedHit = {
@@ -1162,7 +1236,7 @@ export class PlayerController {
     }
     const map = getActiveMap();
     const deck = getBridgeDeckHeight(x,z) !== null;
-    const paved = deck || inTown(x,z) || (map === 'enkanomiya' && isEnkanomiyaPaved(x,z))
+    const paved = deck || map === 'inferno' || inTown(x,z) || (map === 'enkanomiya' && isEnkanomiyaPaved(x,z))
       || (map === 'wisteria' && isSanctuaryPaved(x,z));
     sound.playStep(deck && map === 'wisteria' ? 'wood' : paved ? 'stone' : 'grass', speed, -side);
   }

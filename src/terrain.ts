@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type MapId = 'island' | 'wisteria' | 'windhaven' | 'enkanomiya';
+export type MapId = 'island' | 'wisteria' | 'windhaven' | 'enkanomiya' | 'inferno';
 
 export const MAPS: Record<MapId, { name: string; blurb: string }> = {
   enkanomiya: {
@@ -10,6 +10,7 @@ export const MAPS: Record<MapId, { name: string; blurb: string }> = {
   windhaven: { name: 'Windhaven', blurb: 'Cross the lake to a walled market city and a hilltop cathedral.' },
   island: { name: 'Sakura Isle', blurb: 'Cherry trees, an old stone bridge and a ruined courtyard.' },
   wisteria: { name: 'Wisteria Peak', blurb: 'A mountain sanctuary of hanging flowers above a sea of clouds.' },
+  inferno: { name: 'Infernal Abyss', blurb: 'Cross a bridge of bones over the river of fire. A tyrant waits on his throne.' },
 };
 
 let activeMap: MapId = 'island';
@@ -17,7 +18,7 @@ let activeMap: MapId = 'island';
 /** Choose the map. Call it before building the world: terrain, player and enemies all read from it. */
 export function setActiveMap(id: MapId): void {
   activeMap = id;
-  ISLAND_RADIUS = id === 'windhaven' ? 138 : id === 'enkanomiya' ? 88 : 56;
+  ISLAND_RADIUS = id === 'windhaven' ? 138 : id === 'enkanomiya' ? 88 : id === 'inferno' ? 74 : 56;
 }
 
 export function getActiveMap(): MapId {
@@ -38,6 +39,9 @@ export function getRiverCenterZ(x: number): number {
   if (activeMap === 'enkanomiya') {
     return -1.5 + Math.sin(x * 0.06) * 3.0 * smooth(Math.abs(x), 4, 36);
   }
+  if (activeMap === 'inferno') {
+    return -1 + Math.sin(x * 0.07) * 5 * smooth(Math.abs(x), 4, 34);
+  }
   return Math.sin(x * 0.085) * 4.5 - 1.5;
 }
 
@@ -47,6 +51,9 @@ export function getRiverHalfWidth(x: number): number {
   }
   if (activeMap === 'enkanomiya') {
     return 5.2 + Math.cos(x * 0.09) * 0.5;
+  }
+  if (activeMap === 'inferno') {
+    return 5 + 2.2 * smooth(Math.abs(x), 12, 50) + Math.sin(x * 0.31) * 0.5 * smooth(Math.abs(x), 4, 14);
   }
   return 3.4 + Math.cos(x * 0.14) * 0.45;
 }
@@ -59,7 +66,7 @@ export function getTrailCenterX(z: number): number {
     return Math.sin(z * 0.072) * 8 * smooth(z, 24, 60);
   }
   // The sanctuary and Enkanomiya processional avenues lie along one central axis.
-  if (activeMap === 'wisteria' || activeMap === 'enkanomiya') return 0;
+  if (activeMap === 'wisteria' || activeMap === 'enkanomiya' || activeMap === 'inferno') return 0;
   return Math.sin(z * 0.09) * 3.8;
 }
 
@@ -79,6 +86,11 @@ export function getBridgeDeckHeight(x: number, z: number): number | null {
     if (Math.abs(dz) > spanHalf) return null;
     const t = dz / spanHalf;
     return 0.95 + (1 - t * t) * 1.1;
+  }
+  if (activeMap === 'inferno') {
+    if (Math.abs(x) > 3) return null;
+    const t = (z - getRiverCenterZ(0)) / (getRiverHalfWidth(0) + 1.9);
+    return Math.abs(t) > 1 ? null : INFERNO.low + (1 - t * t) * 0.95;
   }
   if (Math.abs(x) > 2.35) return null;
   const riverZ = getRiverCenterZ(0);
@@ -105,6 +117,51 @@ export const ENKA = {
   altarHeight: 2.85,
   sanctumHeight: 5.25,
 } as const;
+
+/** Key coordinates of the Infernal Abyss: the field, the stairs and the throne above them. */
+export const INFERNO = {
+  low: 0.9,
+  high: 5.1,
+  gateZ: 12.5,
+  fieldZ: -18,
+  fieldRadius: 14,
+  stairStart: -28,
+  stairEnd: -36,
+  throneZ: -50,
+  throneRadius: 13,
+  /** Lava falls from the cliff into these, on both sides of the stairs. */
+  pools: [{ x: -9.6, z: -28.6, r: 2.8 }, { x: 9.6, z: -28.6, r: 2.8 }],
+} as const;
+
+/** True on the road, the field and the throne floor, where nothing may block the way. */
+export function isInfernoPaved(x: number, z: number): boolean {
+  if (Math.abs(x) < 5 && z < 30 && z > -62) return true;
+  return Math.hypot(x, z - INFERNO.fieldZ) < INFERNO.fieldRadius || Math.hypot(x, z - INFERNO.throneZ) < INFERNO.throneRadius + 1.5;
+}
+
+/** Distance to the nearest lava, negative inside it. Infinite on maps without any. */
+export function lavaShore(x: number, z: number): number {
+  if (activeMap !== 'inferno') return Infinity;
+  let shore = Math.abs(z - getRiverCenterZ(x)) - getRiverHalfWidth(x);
+  for (const p of INFERNO.pools) shore = Math.min(shore, Math.hypot(x - p.x, z - p.z) - p.r);
+  return shore;
+}
+
+/** The nearest dry ground to a point in the lava, `margin` metres from the edge. */
+export function lavaExit(x: number, z: number, margin: number): { x: number; z: number } {
+  for (const p of INFERNO.pools) {
+    const dx = x - p.x, dz = z - p.z;
+    const d = Math.hypot(dx, dz);
+    if (d >= p.r) continue;
+    // Away from the cliff the lava falls from.
+    const away = d < 0.01 || dz < 0 ? { x: Math.sign(-p.x) * 0.35, z: 0.94 } : { x: dx / d, z: dz / d };
+    return { x: p.x + away.x * (p.r + margin), z: p.z + away.z * (p.r + margin) };
+  }
+  const side = z >= getRiverCenterZ(x) ? 1 : -1;
+  // Stay on the island where the river pours over its rim.
+  const ex = THREE.MathUtils.clamp(x, 14 - ISLAND_RADIUS, ISLAND_RADIUS - 14);
+  return { x: ex, z: getRiverCenterZ(ex) + side * (getRiverHalfWidth(ex) + margin) };
+}
 
 export function isEnkanomiyaPaved(x: number, z: number): boolean {
   if (Math.abs(x) < 5.0 && z > -51.5 && z < 31) return true;
@@ -134,6 +191,7 @@ function getSanctuaryHeight(x: number, z: number, rolling: number): number {
 export function getTerrainOnlyHeight(x: number, z: number): number {
   if (activeMap === 'windhaven') return windhavenHeight(x, z);
   if (activeMap === 'enkanomiya') return enkanomiyaHeight(x, z);
+  if (activeMap === 'inferno') return infernoHeight(x, z);
   const dist = Math.hypot(x, z);
   const edgeDip = Math.max(0, (dist - (ISLAND_RADIUS - 5.5)) * 0.24);
 
@@ -173,6 +231,10 @@ export function getGroundHeight(x: number, z: number): number {
 }
 
 export function riverDepth(x: number, z: number): number {
+  if (activeMap === 'inferno') {
+    if (lavaShore(x, z) >= 0 || getBridgeDeckHeight(x, z) !== null) return 0;
+    return Math.max(0, WATER_LEVEL - getTerrainOnlyHeight(x, z));
+  }
   if (getBridgeDeckHeight(x, z) !== null || Math.abs(z - getRiverCenterZ(x)) > getRiverHalfWidth(x)) return 0;
   return Math.max(0, WATER_LEVEL - getTerrainOnlyHeight(x, z));
 }
@@ -221,6 +283,27 @@ function enkanomiyaHeight(x: number, z: number): number {
   return THREE.MathUtils.lerp(bank, Math.max(WATER_LEVEL + 0.16, land), smooth(shore, 2.1, 4.4));
 }
 
+function infernoHeight(x: number, z: number): number {
+  const shore = lavaShore(x, z);
+  if (shore < 0) return WATER_LEVEL - 1.9 * smooth(-shore, 0, 1.8);
+  const ax = Math.abs(x);
+  const dist = Math.hypot(x, z);
+  // A slope under the stairs, and a cliff on both sides of them.
+  const cliff = smooth(ax, 4.2, 5.8);
+  const from = THREE.MathUtils.lerp(-INFERNO.stairStart, 31.4, cliff);
+  const to = THREE.MathUtils.lerp(-INFERNO.stairEnd, 33.6, cliff);
+  const climb = THREE.MathUtils.clamp((-z - from) / (to - from), 0, 1);
+  const base = THREE.MathUtils.lerp(INFERNO.low, INFERNO.high, climb) + 1.3 * smooth(z, 10, 30);
+  // Broken ground away from the road, rising to a jagged rim.
+  const wild = Math.max(smooth(ax, 6, 11), smooth(-z, 65, 69), smooth(z, 31, 36)) *
+    smooth(Math.hypot(x, z - INFERNO.fieldZ), INFERNO.fieldRadius + 0.5, INFERNO.fieldRadius + 5) *
+    smooth(Math.hypot(x, z - INFERNO.throneZ), INFERNO.throneRadius + 2, INFERNO.throneRadius + 7);
+  const crags = 1.5 * Math.abs(Math.sin(x * 0.19 + z * 0.12)) + 1.1 * Math.abs(Math.sin(z * 0.26 - x * 0.1)) +
+    4.2 * smooth(dist, 50, 66);
+  const land = Math.max(WATER_LEVEL + 0.6, base + crags * wild - Math.max(0, dist - 69) * 0.5);
+  return THREE.MathUtils.lerp(WATER_LEVEL, land, smooth(shore, 0, 2));
+}
+
 export function inTown(x: number, z: number): boolean {
   return activeMap === 'windhaven' && Math.abs(x) < 42 && z < -17 && z > -112;
 }
@@ -235,6 +318,13 @@ export function districtName(x: number, z: number): string {
     if (Math.abs(x) >= 15 && z < -13 && z > -36) return 'Temple of Evernight';
     if (z > 6) return 'The Narrows';
     return 'Evernight Chasm';
+  }
+  if (activeMap === 'inferno') {
+    if (getBridgeDeckHeight(x, z) !== null) return 'Bridge of Bones';
+    if (lavaShore(x, z) < 0) return 'River of Fire';
+    if (z < INFERNO.stairEnd) return 'Throne of Embers';
+    if (z < INFERNO.stairStart + 1) return 'Stairs of Ash';
+    return z < -1 ? 'Field of Chains' : 'Gate of the Damned';
   }
   if (activeMap !== 'windhaven') return MAPS[activeMap].name;
   if (getBridgeDeckHeight(x,z) !== null) return 'Dawn Bridge';

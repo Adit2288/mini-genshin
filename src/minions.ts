@@ -13,16 +13,26 @@ import { armourMaterial, Finish, gem, loft, paint, panel, PanelSpec, panelTrim, 
  */
 const WARDEN_SCALE = 0.56;
 
-const STEEL: Finish = { color: 0x4f6878 };
-const DARK: Finish = { color: 0x222b38 };
-const MAIL: Finish = { color: 0x1c222c };
-const BRASS: Finish = { color: 0xbd8740 };
-const CLOTH: Finish = { color: 0x8c2028, to: 0x3f0d18 };
-const GLOW: Finish = { color: 0xff9526, glow: 1.9 };
+export type WardenKind = 'gate' | 'infernal';
+const LOOKS = {
+  gate: {
+    STEEL: { color: 0x4f6878 }, DARK: { color: 0x222b38 }, MAIL: { color: 0x1c222c }, BRASS: { color: 0xbd8740 },
+    CLOTH: { color: 0x8c2028, to: 0x3f0d18 }, GLOW: { color: 0xff9526, glow: 1.9 },
+    HORN: { color: 0x8d6a3a, to: 0xf3e2b8 }, SPUR: { color: 0x9b7440, to: 0xf3e2b8 }, PLUME: { color: 0xc23a36, to: 0x5c1420 },
+  },
+  // Scorched iron with fire behind every seam, and a burning mane
+  infernal: {
+    STEEL: { color: 0x4a3a3c }, DARK: { color: 0x241a1d }, MAIL: { color: 0x160f12 }, BRASS: { color: 0x8a3f22 },
+    CLOTH: { color: 0x2a1216, to: 0xb03412 }, GLOW: { color: 0xff5216, glow: 2.3 },
+    HORN: { color: 0x2a1c1c, to: 0xff6a20 }, SPUR: { color: 0x2e2020, to: 0xe85a1e }, PLUME: { color: 0xff8a24, to: 0xa81804, glow: 1.7 },
+  },
+} satisfies Record<WardenKind, Record<string, Finish>>;
 
 /** Shapes grouped by the bone that carries them. */
 class Suit {
   readonly parts: { bone: string; geo: THREE.BufferGeometry; glow: boolean }[] = [];
+
+  constructor(private readonly border: Finish) {}
 
   add(bone: string, geo: THREE.BufferGeometry, finish: Finish): void {
     // The rig's neck is long for a brute: settle the helm down between the shoulders.
@@ -30,14 +40,14 @@ class Suit {
     this.parts.push({ bone, geo: paint(geo, finish.color, finish.to, finish.glow ?? 1), glow: !!finish.glow });
   }
 
-  plate(bone: string, spec: PanelSpec, finish: Finish, trim: Finish | null = BRASS, radius = 0.022): void {
+  plate(bone: string, spec: PanelSpec, finish: Finish, trim: Finish | null = this.border, radius = 0.022): void {
     this.add(bone, panel(spec), finish);
     if (trim) this.add(bone, panelTrim(spec, radius), trim);
   }
 
   /** Runs `build` for the left side, then mirrors everything it added to the right. */
   both(build: (side: Suit) => void): void {
-    const left = new Suit();
+    const left = new Suit(this.border);
     build(left);
     for (const { bone, geo, glow } of left.parts) {
       const right = geo.clone().scale(-1, 1, 1);
@@ -56,8 +66,9 @@ class Suit {
 
 const ball = (at: V3, size: V3) => new THREE.SphereGeometry(1, 18, 12).scale(...size).translate(...at);
 
-function forgeWarden(): Suit {
-  const s = new Suit();
+function forgeWarden(kind: WardenKind): Suit {
+  const { STEEL, DARK, MAIL, BRASS, CLOTH, GLOW, HORN, SPUR, PLUME }: Record<string, Finish> = LOOKS[kind];
+  const s = new Suit(BRASS);
 
   // Body: mail underneath, barrel-chested plate on top
   s.add('Hips', loft([[1.5, 0.42, 0.34], [1.75, 0.62, 0.46], [2.15, 0.62, 0.44]], 18), MAIL);
@@ -85,7 +96,7 @@ function forgeWarden(): Suit {
   for (const side of [-1, 1]) {
     s.add('Head', spike([[side * 0.05, 4.505, 0.46], [side * 0.15, 4.53, 0.445], [side * 0.27, 4.59, 0.38]], 0.034, { tip: 0.008, sides: 6, seg: 8, flat: 0.7 }), GLOW);
     // Horns
-    s.add('Head', spike([[side * 0.32, 4.66, 0.04], [side * 0.6, 4.7, 0.06], [side * 0.82, 4.94, 0.12], [side * 0.8, 5.3, 0.22]], 0.12, { ridges: 7, seg: 22, sides: 8 }), { color: 0x8d6a3a, to: 0xf3e2b8 });
+    s.add('Head', spike([[side * 0.32, 4.66, 0.04], [side * 0.6, 4.7, 0.06], [side * 0.82, 4.94, 0.12], [side * 0.8, 5.3, 0.22]], 0.12, { ridges: 7, seg: 22, sides: 8 }), HORN);
     s.add('Head', new THREE.TorusGeometry(0.13, 0.035, 6, 14).rotateY(Math.PI / 2).translate(side * 0.38, 4.67, 0.04), BRASS);
     // Breathing slits
     for (let i = 0; i < 3; i++) s.add('Head', spike([[side * (0.1 + i * 0.07), 4.36, 0.458 - i * 0.03], [side * (0.09 + i * 0.06), 4.29, 0.45 - i * 0.03]], 0.014, { tip: 0.01, sides: 4, seg: 3 }), { color: 0x05070b });
@@ -102,7 +113,7 @@ function forgeWarden(): Suit {
       [n * 0.05, 5.34 - back * 0.14, -0.06 - back * 0.4],
       [n * 0.1, 5.22 - back * 0.3, -0.5 - back * 0.4],
       [n * 0.16, 4.75 - back * 0.5, -0.74 - back * 0.22],
-    ], 0.1, { sides: 5, seg: 14, flat: 0.5, bud: true }), { color: 0xc23a36, to: 0x5c1420 });
+    ], 0.1, { sides: 5, seg: 14, flat: 0.5, bud: true }), PLUME);
   }
 
   // Belt, hip plates and tabard
@@ -126,13 +137,13 @@ function forgeWarden(): Suit {
     }
     for (const [x, y, len] of [[0.6, 3.96, 0.34], [0.86, 3.92, 0.42], [1.05, 3.72, 0.34]]) {
       const out = (x - 0.5) * 0.9;
-      l.add('UpperArm', spike([[x, y, -0.12], [x + out * len, y + len, -0.14]], 0.07, { sides: 6, seg: 6 }), { color: 0x9b7440, to: 0xf3e2b8 });
+      l.add('UpperArm', spike([[x, y, -0.12], [x + out * len, y + len, -0.14]], 0.07, { sides: 6, seg: 6 }), SPUR);
     }
     l.add('UpperArm', loft([[2.62, 0.2, 0.21, 0.8, -0.2], [3.1, 0.25, 0.26, 0.74, -0.16], [3.6, 0.28, 0.29, 0.68, -0.12]], 14), MAIL);
 
     // Elbow, flared gauntlet and fist
     l.add('LowerArm', ball([0.8, 2.7, -0.2], [0.25, 0.23, 0.26]), STEEL);
-    l.add('LowerArm', spike([[0.98, 2.72, -0.22], [1.28, 2.84, -0.3]], 0.09, { sides: 6, seg: 6 }), { color: 0x9b7440, to: 0xf3e2b8 });
+    l.add('LowerArm', spike([[0.98, 2.72, -0.22], [1.28, 2.84, -0.3]], 0.09, { sides: 6, seg: 6 }), SPUR);
     l.add('LowerArm', loft([[1.62, 0.2, 0.21, 0.95, -0.21], [1.9, 0.23, 0.24, 0.91, -0.21], [2.3, 0.29, 0.3, 0.85, -0.21], [2.56, 0.34, 0.35, 0.82, -0.2]], 16), DARK);
     l.plate('LowerArm', { face: 60, wrap: 84, top: 2.56, bottom: 1.74, r0: [0.4, 0.41], r1: [0.29, 0.3], peak: 0.12, point: 0.06, center: [0.87, -0.21] }, STEEL, BRASS, 0.026);
     l.add('LowerArm', spike([[1.16, 2.42, 0.08], [1.12, 1.9, 0.03]], 0.024, { tip: 0.008, sides: 4, seg: 5 }), GLOW);
@@ -148,7 +159,7 @@ function forgeWarden(): Suit {
     l.add('UpperLeg', loft([[0.78, 0.25, 0.27, 0.53, 0.05], [1.2, 0.31, 0.33, 0.53, 0.0], [1.75, 0.36, 0.38, 0.48, -0.04]], 16), MAIL);
     l.plate('UpperLeg', { face: 20, wrap: 88, top: 1.62, bottom: 0.96, r0: [0.37, 0.39], r1: [0.32, 0.35], bulge: 0.03, point: 0.06, center: thigh }, DARK);
     l.add('LowerLeg', ball([0.53, 0.84, 0.16], [0.25, 0.24, 0.25]), STEEL);
-    l.add('LowerLeg', spike([[0.53, 0.86, 0.36], [0.53, 1.0, 0.54]], 0.085, { sides: 6, seg: 6 }), { color: 0x9b7440, to: 0xf3e2b8 });
+    l.add('LowerLeg', spike([[0.53, 0.86, 0.36], [0.53, 1.0, 0.54]], 0.085, { sides: 6, seg: 6 }), SPUR);
     l.add('LowerLeg', loft([[0.12, 0.22, 0.24, 0.53, -0.08], [0.4, 0.27, 0.3, 0.53, -0.02], [0.7, 0.3, 0.31, 0.53, 0.05]], 16), DARK);
     l.plate('LowerLeg', { wrap: 78, top: 0.72, bottom: 0.16, r0: [0.32, 0.36], r1: [0.25, 0.29], bulge: 0.03, peak: 0.06, point: 0.04, center: [0.53, 0] }, STEEL, BRASS, 0.026);
     // Sabatons with overlapping toe plates
@@ -176,20 +187,33 @@ function forgeWarden(): Suit {
     head(gem(0.13, [0.35, 1.4, 1], [side * 0.235, 0, 0]), GLOW);
   }
   head(spike([[0, 0, 0.2], [0, 0, 0.62]], 0.13, { sides: 6, seg: 6 }), BRASS);
+  if (kind === 'infernal') {
+    for (const side of [-1, 1]) {
+      // A second pair of horns sweeps down around the jaw
+      s.add('Head', spike([[side * 0.34, 4.5, -0.06], [side * 0.66, 4.36, -0.02], [side * 0.74, 4.06, 0.22], [side * 0.52, 3.94, 0.5]], 0.1, { ridges: 7, seg: 20, sides: 8 }), HORN);
+      // Seams of fire across the breastplate and over the shoulders
+      s.add('Torso', spike([[side * 0.16, 3.5, 0.64], [side * 0.34, 3.42, 0.62], [side * 0.42, 3.22, 0.62], [side * 0.66, 3.12, 0.5]], 0.024, { tip: 0.008, sides: 4, seg: 12 }), GLOW);
+      // Spines down the back
+      for (let i = 0; i < 3; i++) s.add('Torso', spike([[side * 0.28, 3.7 - i * 0.32, -0.5], [side * 0.46, 3.95 - i * 0.32, -0.95]], 0.1, { sides: 6, seg: 6 }), SPUR);
+    }
+    s.both((l) => {
+      l.add('UpperArm', spike([[0.5, 3.86, 0.22], [0.78, 3.82, 0.29], [0.96, 3.66, 0.22], [1.1, 3.5, 0.06]], 0.026, { tip: 0.01, sides: 4, seg: 12 }), GLOW);
+      l.add('LowerLeg', spike([[0.46, 0.64, 0.38], [0.56, 0.46, 0.36], [0.5, 0.26, 0.31]], 0.02, { tip: 0.008, sides: 4, seg: 8 }), GLOW);
+    });
+  }
   return s;
 }
 
 interface WardenModel { solid: THREE.BufferGeometry; glow: THREE.BufferGeometry }
-/** Built once, then shared by every warden. */
-let wardenModel: WardenModel | null = null;
-let wardenMaterials: { solid: THREE.Material; glow: THREE.Material } | null = null;
+/** Built once, then shared by every warden of its kind. */
+const wardenModels: Partial<Record<WardenKind, WardenModel & { materials: { solid: THREE.Material; glow: THREE.Material } }>> = {};
 
 /** Turn the suit into two skinned geometries in which every shape follows a single bone. */
-function skinWarden(root: THREE.Object3D, body: THREE.SkinnedMesh): WardenModel {
+function skinWarden(root: THREE.Object3D, body: THREE.SkinnedMesh, kind: WardenKind): WardenModel {
   root.updateMatrixWorld(true);
   const { bones, boneInverses } = body.skeleton;
   const lists = { solid: [] as THREE.BufferGeometry[], glow: [] as THREE.BufferGeometry[] };
-  for (const { bone, geo, glow } of forgeWarden().parts) {
+  for (const { bone, geo, glow } of forgeWarden(kind).parts) {
     const index = bones.findIndex((b) => b.name === bone);
     if (index < 0) continue;
     // Rest pose -> the space the skeleton was bound in.
@@ -206,19 +230,21 @@ function skinWarden(root: THREE.Object3D, body: THREE.SkinnedMesh): WardenModel 
 }
 
 /** The knight rig from the animation pack, wearing a forged suit instead of its own mesh. */
-export function buildWarden(source: THREE.Object3D): THREE.Object3D {
+export function buildWarden(source: THREE.Object3D, kind: WardenKind = 'gate'): THREE.Object3D {
   const knight = SkeletonUtils.clone(source);
   const meshes: THREE.SkinnedMesh[] = [];
   knight.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(o as THREE.SkinnedMesh); });
   const body = meshes[0];
   if (body) {
-    wardenModel ??= skinWarden(knight, body);
-    wardenMaterials ??= {
-      solid: armourMaterial(new THREE.Color(0x6fa8d8).multiplyScalar(0.5), { roughness: 0.5, metalness: 0.3 }),
-      glow: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    };
+    const model = (wardenModels[kind] ??= {
+      ...skinWarden(knight, body, kind),
+      materials: {
+        solid: armourMaterial(new THREE.Color(kind === 'gate' ? 0x6fa8d8 : 0xff6a2a).multiplyScalar(0.5), { roughness: 0.5, metalness: 0.3 }),
+        glow: new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+      },
+    });
     for (const part of ['solid', 'glow'] as const) {
-      const mesh = new THREE.SkinnedMesh(wardenModel[part], wardenMaterials[part]);
+      const mesh = new THREE.SkinnedMesh(model[part], model.materials[part]);
       mesh.name = `Warden_${part}`;
       mesh.castShadow = mesh.receiveShadow = part === 'solid';
       body.parent!.add(mesh);
@@ -257,9 +283,11 @@ function stick(object: THREE.Object3D, yaw: number, y: number, lift = 0): THREE.
   return object;
 }
 
-function slimeMaterial(): THREE.ShaderMaterial {
+export type SlimeKind = 'hydro' | 'magma';
+
+function slimeMaterial(kind: SlimeKind): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    transparent: true,
+    transparent: kind === 'hydro',
     uniforms: { uTime: { value: 0 }, uFlash: { value: 0 } },
     vertexShader: `
       uniform float uTime;
@@ -276,7 +304,7 @@ function slimeMaterial(): THREE.ShaderMaterial {
         vV = normalize(-view.xyz);
         gl_Position = projectionMatrix * view;
       }`,
-    fragmentShader: `
+    fragmentShader: kind === 'magma' ? MAGMA : `
       uniform float uTime, uFlash;
       varying vec3 vN, vV, vP, vUp;
       void main() {
@@ -316,10 +344,49 @@ function slimeMaterial(): THREE.ShaderMaterial {
   });
 }
 
-let slimeParts: ReturnType<typeof buildSlimeParts> | null = null;
+/** Molten inside, with a crust of cooling rock over the top and back. The face stays clear of it. */
+const MAGMA = `
+  uniform float uTime, uFlash;
+  varying vec3 vN, vV, vP, vUp;
+  vec3 h3(vec3 p) { return fract(sin(vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)))) * 43758.5453); }
+  void main() {
+    vec3 n = normalize(vN), v = normalize(vV);
+    float h = clamp(vP.y / 1.25, 0.0, 1.0);
+    float edge = 1.0 - max(dot(n, v), 0.0);
+    float light = 0.5 + 0.5 * dot(n, vUp);
+    // Distance to the nearest border between plates
+    vec3 q = vP * 3.1, cell = floor(q);
+    float d1 = 9.0, d2 = 9.0;
+    vec3 id = vec3(0.0);
+    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+      vec3 o = cell + vec3(float(x), float(y), float(z));
+      vec3 r = h3(o);
+      float d = distance(q, o + r);
+      if (d < d1) { d2 = d1; d1 = d; id = r; } else if (d < d2) d2 = d;
+    }
+    float seam = d2 - d1;
+    float flow = sin(vP.x * 5.0 + sin(vP.y * 6.0 - uTime * 0.9)) * sin(vP.z * 5.0 + uTime * 0.7);
+    vec3 fire = mix(vec3(0.5, 0.025, 0.004), vec3(0.95, 0.15, 0.012), smoothstep(0.0, 0.8, h + flow * 0.18));
+    fire = mix(fire, vec3(1.15, 0.36, 0.04), smoothstep(0.35, 0.95, flow) * 0.6) * (0.8 + 0.3 * light);
+    float face = 1.0 - smoothstep(0.5, 0.72, length(vec2(vP.x * 0.85, (vP.y - 0.56) * 1.15))) ;
+    face *= step(0.0, vP.z);
+    float cover = smoothstep(0.02, 0.2, (vP.y - 0.5) * 0.55 - vP.z * 0.42 + id.x * 0.35 - face * 1.4 + 0.02);
+    vec3 rock = vec3(0.075, 0.05, 0.052) * (0.6 + 0.9 * id.y) * (0.5 + light);
+    float crust = cover * smoothstep(0.07, 0.16, seam);
+    vec3 col = mix(fire, rock, crust);
+    col += vec3(1.2, 0.25, 0.02) * cover * (1.0 - smoothstep(0.0, 0.13, seam)) * (0.75 + 0.25 * sin(uTime * 3.0));
+    col = mix(col, vec3(1.2, 0.3, 0.03), pow(edge, 3.0) * (1.0 - 0.6 * crust));
+    col = mix(col, vec3(1.9, 1.7, 1.4), uFlash);
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`;
+
+const slimeParts: Partial<Record<SlimeKind, ReturnType<typeof buildSlimeParts>>> = {};
 
 /** Geometry and plain materials shared by every slime. */
-function buildSlimeParts() {
+function buildSlimeParts(kind: SlimeKind) {
+  const magma = kind === 'magma';
   const body = new THREE.LatheGeometry(dropCurve.getPoints(40), 36);
   const pos = body.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setZ(i, pos.getZ(i) + lean(pos.getY(i)));
@@ -344,12 +411,14 @@ function buildSlimeParts() {
   const basic = (color: number, extra: THREE.MeshBasicMaterialParameters = {}) => new THREE.MeshBasicMaterial({ color, ...extra });
   return {
     body, disc, fin, smile, fang, brow, puddle,
-    ink: basic(0x0a1438),
-    iris: basic(0x2f7bff),
+    horn: spike([[0.42, 0.86, 0.12], [0.62, 1.1, 0.12], [0.6, 1.36, 0.2]], 0.15, { ridges: 5, sides: 8, seg: 14 }),
+    rock: new THREE.MeshStandardMaterial({ color: 0x3a2a2a, emissive: 0x3a0e04, roughness: 0.9, side: THREE.DoubleSide }),
+    ink: basic(magma ? 0x1c0604 : 0x0a1438),
+    iris: basic(magma ? 0xffc021 : 0x2f7bff),
     white: basic(0xffffff),
-    blush: basic(0xff7fb2, { transparent: true, opacity: 0.6, depthWrite: false }),
-    finMat: new THREE.MeshStandardMaterial({ color: 0x7fe3ff, emissive: 0x1c8fd0, emissiveIntensity: 0.55, roughness: 0.25, side: THREE.DoubleSide }),
-    water: basic(0x6fd4ff, { transparent: true, opacity: 0.42, depthWrite: false }),
+    blush: basic(magma ? 0xffd24a : 0xff7fb2, { transparent: true, opacity: 0.6, depthWrite: false }),
+    finMat: new THREE.MeshStandardMaterial({ color: magma ? 0xc8420e : 0x7fe3ff, emissive: magma ? 0xb82404 : 0x1c8fd0, emissiveIntensity: magma ? 1 : 0.55, roughness: 0.25, side: THREE.DoubleSide }),
+    water: basic(magma ? 0xe03c08 : 0x6fd4ff, { transparent: true, opacity: magma ? 0.6 : 0.42, depthWrite: false }),
   };
 }
 
@@ -360,10 +429,10 @@ export interface Slime {
   update(time: number, flash: number, angry: boolean): void;
 }
 
-export function buildSlime(): Slime {
-  const p = (slimeParts ??= buildSlimeParts());
+export function buildSlime(kind: SlimeKind = 'hydro'): Slime {
+  const p = (slimeParts[kind] ??= buildSlimeParts(kind));
   const object = new THREE.Group();
-  const material = slimeMaterial();
+  const material = slimeMaterial(kind);
   const body = new THREE.Mesh(p.body, material);
   body.castShadow = true;
   const puddle = new THREE.Mesh(p.puddle, p.water);
@@ -413,6 +482,16 @@ export function buildSlime(): Slime {
     mouth.add(fang);
   }
   object.add(stick(mouth, 0, 0.43, 0.012));
+
+  if (kind === 'magma') {
+    // Two stubby horns of cooled rock
+    for (const side of [-1, 1]) {
+      const horn = new THREE.Mesh(p.horn, p.rock);
+      horn.scale.x = side;
+      horn.castShadow = true;
+      object.add(horn);
+    }
+  }
 
   const phase = Math.random() * 10;
   return {

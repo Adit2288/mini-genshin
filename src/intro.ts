@@ -68,7 +68,7 @@ const WALK = { from: 0.75, to: 1.85, distance: 1.7 };
 const LEAVE_TIME = 1;
 
 /** Poses that the fights do not need. Same axes as in `characterMotions.ts`. */
-export function buildIntroClips(vrm: VRM): Record<'crouch' | 'poise' | 'greet', THREE.AnimationClip> {
+export function buildIntroClips(vrm: VRM): Record<'crouch' | 'poise' | 'greet' | 'vow', THREE.AnimationClip> {
   const crouch: Pose = {
     hips: [0.3, 0.25, 0], spine: [0.3, 0, 0], chest: [0.15, 0, 0], neck: [-0.15, -0.1, 0], head: [-0.1, -0.1, 0],
     leftUpperLeg: [-1.95, 0, 0.12], leftLowerLeg: [1.95, 0, 0], leftFoot: [-0.3, 0, 0],
@@ -93,7 +93,17 @@ export function buildIntroClips(vrm: VRM): Record<'crouch' | 'poise' | 'greet', 
     rightUpperArm: [-0.45, 0.3, 1.15], rightLowerArm: [0, 2.05, 0.35], rightHand: [0, 0.2, 0],
     leftUpperArm: [0.05, 0, -1.12], leftLowerArm: [0, -0.2, 0],
   };
+  // Head bowed with the blade low, then the blade raised to the sky.
+  const bow: Pose = { ...stand, neck: [0.2, 0, 0], head: [0.22, 0, 0], chest: [0.06, 0, 0], rightUpperArm: [-0.3, 0.1, 1.05], rightLowerArm: [0, 0.5, 0] };
+  const wind: Pose = { ...bow, neck: [0.05, 0, 0], head: [0.02, 0, 0], rightUpperArm: [-0.6, 0.2, 0.7], rightLowerArm: [0, 1.2, 0] };
+  const raise: Pose = {
+    ...stand, chest: [-0.12, 0.05, 0], neck: [-0.02, 0, 0], head: [0.04, -0.05, 0],
+    rightUpperArm: [0, 0, -1.25], rightLowerArm: [0, 0.1, 0], rightHand: [0, 0, 0],
+    leftUpperArm: [0.2, 0, -0.95], leftLowerArm: [0, -0.35, 0],
+    leftUpperLeg: [-0.12, 0, 0.16], rightUpperLeg: [0.08, 0, -0.16], leftFoot: [-0.02, 0.2, -0.16], rightFoot: [-0.06, -0.2, 0.16],
+  };
   return {
+    vow: poseClip(vrm, 'vow', [{ time: 0, pose: bow }, { time: 0.6, pose: bow }, { time: 0.85, pose: wind }, { time: 1.15, pose: raise }, { time: 2.6, pose: { ...raise, chest: [-0.16, 0.05, 0] } }]),
     crouch: poseClip(vrm, 'crouch', [
       { time: 0, pose: crouch, drop: -0.5 }, { time: 0.45, pose: crouch, drop: -0.5 },
       { time: 0.95, pose: gaze, drop: -0.48 }, { time: 1.35, pose: gaze, drop: -0.48 }, { time: 2.1, pose: stand },

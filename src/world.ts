@@ -15,9 +15,12 @@ import {
 } from './toon';
 import {
   ENKA, getActiveMap, inTown, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight,
-  getTrailCenterX, ISLAND_RADIUS, isEnkanomiyaPaved, SUMMIT, WATER_LEVEL,
+  getTrailCenterX, isInfernoPaved, ISLAND_RADIUS, isEnkanomiyaPaved, SUMMIT, WATER_LEVEL,
 } from './terrain';
 import { buildEnkanomiya, enkanomiyaPalette } from './enkanomiya';
+import { buildInferno, GEYSER_VENTS, infernoPalette } from './inferno';
+import { FireGeysers } from './geysers';
+import { buildLava, lavaTile, scorchGround } from './lava';
 import { buildWindhaven } from './windhaven';
 import { buildWisteriaPeak, isSanctuaryPaved, wisteriaPalette, WISTERIA_TREES } from './wisteria';
 
@@ -44,6 +47,8 @@ export interface SkyKey {
 export interface WorldHandles {
   water: ReturnType<typeof buildWater>;
   obstacles: Obstacle[];
+  /** Only in the Infernal Abyss. */
+  geysers: FireGeysers | null;
   getTimePhaseLabel: () => TimePhase;
   advanceTimePhase: () => void;
   update: (dt: number, elapsed: number) => void;
@@ -108,6 +113,9 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   const city = getActiveMap() === 'windhaven';
   const onPeak = getActiveMap() === 'wisteria';
   const enka = getActiveMap() === 'enkanomiya';
+  const hell = getActiveMap() === 'inferno';
+  /** Two lasting moods instead of a passing day. */
+  const timeless = enka || hell;
 
   const leafSprays = new LeafSprays(seededRandom(911));
   const identity = new THREE.Matrix4();
@@ -127,6 +135,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     horizonColor: { value: new THREE.Color(0xe0f2fe) },
     starAlpha: { value: 0.0 },
     abyssSky: {value: enka},
+    hellSky: { value: hell },
+    uCrust: { value: hell ? lavaTile(seededRandom(733)) : null },
+    uEclipse: { value: 0 },
+    uTime: { value: 0 },
   };
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -146,6 +158,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       uniform vec3 horizonColor;
       uniform float starAlpha;
       uniform bool abyssSky;
+      uniform bool hellSky;
+      uniform sampler2D uCrust;
+      uniform float uEclipse;
+      uniform float uTime;
       varying vec3 vWorldPos;
       float hash(vec3 p) {
         p = fract(p * 0.3183099 + 0.1);
@@ -157,7 +173,21 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         float h = dir.y;
         vec3 col = mix(horizonColor, midColor, smoothstep(-0.08, 0.25, h));
         col = mix(col, topColor, smoothstep(0.25, 0.82, h));
-        if (abyssSky) {
+        if (hellSky) {
+          // Smoke, lit from below by the fires
+          vec2 p = dir.xz / (abs(h) + .22);
+          float smoke = texture2D(uCrust, p * .045 + uTime * .0016).g * .62 + texture2D(uCrust, p.yx * .13 - uTime * .003).g * .38;
+          col *= .5 + 1.15 * smoothstep(.25, .75, smoke);
+          col += horizonColor * .5 * smoothstep(.55, .8, smoke) * (1. - smoothstep(.1, .7, h));
+          // A black sun over the volcano
+          vec3 sun = normalize(vec3(-.3, .5, -1.));
+          float away = acos(clamp(dot(dir, sun), -1., 1.));
+          float a = atan(dot(dir, normalize(cross(sun, vec3(0., 1., 0.)))), dir.y - sun.y);
+          float ray = texture2D(uCrust, vec2(a * .48, uTime * .004)).g;
+          float corona = exp(-max(0., away - .105) * (13. - 9. * ray)) * smoothstep(.095, .108, away);
+          col += uEclipse * corona * vec3(1.9, .5, .24);
+          col *= 1. - uEclipse * (1. - smoothstep(.099, .105, away));
+        } else if (abyssSky) {
           float a = atan(dir.z, dir.x);
           float rays = pow(max(0., .5 + .23*cos(21.*a+2.*h) + .18*sin(39.*a) + .12*cos(73.*a)), 3.);
           col += vec3(.028,.16,.25) * rays * (1.-smoothstep(.1,.77,h));
@@ -197,8 +227,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = city ? 215 : enka ? 195 : 160;
-  const d = city ? 78 : enka ? 72 : 56;
+  sunLight.shadow.camera.far = city ? 215 : enka || hell ? 195 : 160;
+  const d = city ? 78 : enka ? 72 : hell ? 60 : 56;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
@@ -206,18 +236,19 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   sunLight.shadow.bias = -0.0005;
   if (city) sunLight.target.position.z = -35;
   if (enka) sunLight.target.position.set(0, 2, -20);
+  if (hell) sunLight.target.position.set(0, 2, -20);
   scene.add(sunLight, sunLight.target);
 
   // 3. Large Rolling Terrain Mesh with Vertex Splatting (Grass + Dirt Trail + Sandy Riverbank)
-  const resolution = city ? (lowQuality ? 196 : 256) : enka ? (lowQuality ? 120 : 148) : 128;
+  const resolution = city ? (lowQuality ? 196 : 256) : timeless ? (lowQuality ? 120 : 148) : 128;
   const topGeo = new THREE.PlaneGeometry(2, 2, resolution, resolution);
   topGeo.rotateX(-Math.PI / 2);
   const posAttr = topGeo.attributes.position;
   const colorArr = new Float32Array(posAttr.count * 3);
 
-  const cGrass = new THREE.Color(enka ? 0x6f7f99 : city ? 0xa7ca88 : 0x90ad79);
-  const cDirt = new THREE.Color(enka ? 0xcbd5e1 : 0xc29b6b);
-  const cSand = new THREE.Color(enka ? 0x45738a : 0xd1bc92);
+  const cGrass = new THREE.Color(hell ? 0x37323a : enka ? 0x6f7f99 : city ? 0xa7ca88 : 0x90ad79);
+  const cDirt = new THREE.Color(hell ? 0x7c7478 : enka ? 0xcbd5e1 : 0xc29b6b);
+  const cSand = new THREE.Color(hell ? 0x35292a : enka ? 0x45738a : 0xd1bc92);
   const cStone = new THREE.Color(enka ? 0xdde5f2 : city ? 0xe5e4dc : 0x9ca3af);
   const cSlate = new THREE.Color(0x3e4b63);
   const cTmp = new THREE.Color();
@@ -248,7 +279,12 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     cTmp.copy(cGrass);
     cTmp.lerp(cDirt, trailMix * 0.85);
     cTmp.lerp(cSand, bankMix);
-    if (enka) {
+    if (hell) {
+      // Ash on the trodden ground, so that the way on is easy to read.
+      const wild = isInfernoPaved(vx, vz) ? 0 : 1;
+      const ash = Math.max(1 - THREE.MathUtils.smoothstep(Math.abs(vx), 2.6, 5.4), wild ? 0 : 0.55);
+      cTmp.copy(cGrass).lerp(cDirt, vz < 32 && vz > -64 ? ash * 0.8 : 0).lerp(cSand, bankMix * 0.7);
+    } else if (enka) {
       const steep = Math.hypot(getTerrainOnlyHeight(vx + 0.5, vz) - gh, getTerrainOnlyHeight(vx, vz + 0.5) - gh) * 2;
       cTmp.lerp(cSlate, THREE.MathUtils.smoothstep(steep, 0.45, 1.05) * 0.8);
       if (isEnkanomiyaPaved(vx, vz)) cTmp.lerp(cStone, 0.86);
@@ -273,8 +309,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       cTmp.lerp(cStone, ruinFloorMix * 0.72);
     }
     // Saturated rock and silt below the high-water mark, instead of dry grass.
-    const waterline = THREE.MathUtils.smoothstep(gh - WATER_LEVEL, -.45, .62);
-    if (waterline < 1) cTmp.lerp(cSlate, (1-waterline)*.69);
+    if (!hell) {
+      const waterline = THREE.MathUtils.smoothstep(gh - WATER_LEVEL, -.45, .62);
+      if (waterline < 1) cTmp.lerp(cSlate, (1-waterline)*.69);
+    }
     colorArr[i * 3] = cTmp.r;
     colorArr[i * 3 + 1] = cTmp.g;
     colorArr[i * 3 + 2] = cTmp.b;
@@ -283,7 +321,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   topGeo.computeVertexNormals();
 
   const terrainMat = new THREE.MeshToonMaterial({
-    map: enka ? stoneTex : grassTex,
+    map: hell ? null : enka ? stoneTex : grassTex,
     vertexColors: true,
     gradientMap: getToonGradientMap(),
   });
@@ -292,7 +330,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   scene.add(terrainMesh);
 
   // Rocky Underside
-  const rockMat = createToonMaterial(enka ? 0x263044 : 0x525b68, { map: stoneTex });
+  const rockMat = createToonMaterial(hell ? 0x2c2226 : enka ? 0x263044 : 0x525b68, { map: stoneTex });
   const cliff = new THREE.CylinderGeometry(ISLAND_RADIUS, ISLAND_RADIUS * 0.91, 1, 192, 1, true);
   const rim = cliff.attributes.position;
   for (let i = 0; i < rim.count; i++) {
@@ -315,9 +353,12 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   scene.add(underMesh);
 
   const bankHeight = shoreHeight(topGeo, ISLAND_RADIUS);
-  const water = buildWater(scene, lowQuality, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight);
+  const water = hell
+    ? buildLava(scene, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight)
+    : buildWater(scene, lowQuality, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight);
   const riverUniforms = water.uniforms;
-  dressShore(scene, lowQuality, seededRandom(829), bankHeight);
+  if (hell) scorchGround(terrainMat, riverUniforms.uFlow.value, riverUniforms.uShallowColor);
+  else dressShore(scene, lowQuality, seededRandom(829), bankHeight);
 
   // Lanterns brighten at night on both maps.
   const lanternLights: THREE.PointLight[] = [];
@@ -325,6 +366,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   const peak = onPeak ? buildWisteriaPeak({ scene, obstacles, lanternLights }) : null;
   const abyss = enka ? buildEnkanomiya({ scene, obstacles, lanternLights, lowQuality }) : null;
+  const inferno = hell ? buildInferno({ scene, obstacles, lanternLights, lava: riverUniforms }) : null;
+  const geysers = hell ? new FireGeysers(scene, GEYSER_VENTS, riverUniforms.uFlow.value) : null;
 
   function buildIslandLandmarks(): void {
     // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
@@ -481,7 +524,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
     }
   }
-  if (!onPeak && !city && !enka) buildIslandLandmarks();
+  if (!onPeak && !city && !timeless) buildIslandLandmarks();
   const turnMills = city ? buildWindhaven(scene, obstacles, getGroundHeight, WATER_LEVEL) : null;
   if (city) {
     // The south trail ends at a broken stone circle with an opening facing town.
@@ -532,7 +575,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   }
 
   // 8. Real Sculpted Mossy Rocks & Rim Boulders
-  if (pack.rocks.length > 0) {
+  if (pack.rocks.length > 0 && !hell) {
     const rockTransforms = pack.rocks.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
 
     // Cliff rim boulders
@@ -575,7 +618,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   }
 
   // 9. Real Sculpted Bushes, Soft Grass Clumps & Wildflowers (Instanced for 60 FPS!)
-  if (pack.bushes.length > 0 && !enka) {
+  if (pack.bushes.length > 0 && !timeless) {
     const bushTransforms = pack.bushes.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
     for (let i = 0; i < (city ? 120 : 42); i++) {
       const a = rand() * Math.PI * 2;
@@ -607,7 +650,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   leafSprays.addTo(scene);
 
-  if (pack.grassTufts.length > 0 && !enka) {
+  if (pack.grassTufts.length > 0 && !timeless) {
     const grassTransforms = pack.grassTufts.map(() => [] as { pos: THREE.Vector3; rotY: number; scale: number }[]);
     for (let i = 0; i < (city ? 2200 : 650); i++) {
       const a = rand() * Math.PI * 2;
@@ -629,7 +672,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     }
   }
 
-  if (pack.flowers.length > 0 && !enka) {
+  if (pack.flowers.length > 0 && !timeless) {
     const flowerTransforms: { pos: THREE.Vector3; rotY: number; scale: number }[] = [];
     for (let i = 0; i < (city ? 480 : 160); i++) {
       const a = rand() * Math.PI * 2;
@@ -650,7 +693,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   // 10. Distant Horizon Mountains + Floating Islands + Clouds
   const mtnMat = createToonMaterial(0x647d96);
-  for (let i = 0; i < (onPeak || enka ? 0 : 16); i++) {
+  for (let i = 0; i < (onPeak || timeless ? 0 : 16); i++) {
     const a = (i / 16) * Math.PI * 2 + 0.15;
     const dist = city ? 196 + rand() * 32 : 128 + rand() * 35;
     const h = city ? 58 + rand() * 52 : 36 + rand() * 34;
@@ -679,7 +722,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     opacity: 0.9,
   });
   const clouds: THREE.Group[] = [];
-  for (let i = 0; i < (enka ? 0 : 18); i++) {
+  for (let i = 0; i < (timeless ? 0 : 18); i++) {
     const cGrp = new THREE.Group();
     const angle = (i / 18) * Math.PI * 2;
     const dist = city ? 145 + rand() * 55 : 78 + rand() * 65;
@@ -697,7 +740,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   // 11. Falling Cherry Blossom Petals + Night Fireflies
   // The peak has its own, denser petal fall; Enkanomiya has rising spirit motes.
-  const petalCount = onPeak || enka ? 0 : 80;
+  const petalCount = onPeak || timeless ? 0 : 80;
   const petalTex = getPetalTexture();
   const petals: { sprite: THREE.Sprite; speedY: number; phase: number; drift: number }[] = [];
   for (let i = 0; i < petalCount; i++) {
@@ -722,7 +765,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     });
   }
 
-  const fireflyCount = enka ? 0 : 60;
+  const fireflyCount = timeless ? 0 : 60;
   const glowTex = getGlowTexture();
   const fireflyMats: THREE.SpriteMaterial[] = [];
   const fireflies: { sprite: THREE.Sprite; base: THREE.Vector3; phase: number }[] = [];
@@ -751,7 +794,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   }
 
   // Day -> Afternoon -> Night Cycle (Enkanomiya starts in Evernight with Dainichi Mikoshi blazing)
-  let timeOfDay = enka ? 0.68 : 0.08;
+  let timeOfDay = timeless ? 0.68 : 0.08;
   const cycleSpeed = 1 / 90;
 
   const dayKey: SkyKey = {
@@ -815,6 +858,11 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     Object.assign(afternoonKey, enkanomiyaPalette.afternoon);
     Object.assign(nightKey, enkanomiyaPalette.night);
     fog.density = 0.009;
+  } else if (hell) {
+    Object.assign(dayKey, infernoPalette.day);
+    Object.assign(afternoonKey, infernoPalette.afternoon);
+    Object.assign(nightKey, infernoPalette.night);
+    fog.density = 0.0075;
   }
 
   function applyAtmosphere(t: number): void {
@@ -851,6 +899,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     riverUniforms.uDeepColor.value.lerpColors(a.waterDeep, b.waterDeep, k);
 
     peak?.setSky(skyUniforms.horizonColor.value, cloudMat.color, sunLight.intensity);
+    inferno?.setSky(skyUniforms.horizonColor.value, cloudMat.color);
     abyss?.setSky(skyUniforms.horizonColor.value, cloudMat.color, sunLight.intensity);
 
     const lanternStrength = THREE.MathUtils.lerp(a.lantern, b.lantern, k);
@@ -867,6 +916,10 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       sunDisc.visible = false;
       moonDisc.visible = false;
       sunLight.position.set(10, 36, ENKA.towerZ + 6);
+    } else if (hell) {
+      sunDisc.visible = moonDisc.visible = false;
+      skyUniforms.uEclipse.value = 1 - THREE.MathUtils.smoothstep(t, 0.3, 0.6);
+      sunLight.position.set(-38, 52, 6);
     } else {
       const sunAngle = t * Math.PI * 2 + 0.35;
       const sx = Math.cos(sunAngle) * 180;
@@ -890,6 +943,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   return {
     water,
     obstacles,
+    geysers,
     getTimePhaseLabel(): TimePhase {
       if (timeOfDay < 0.26 || timeOfDay > 0.88) return 'Day';
       if (timeOfDay < 0.56) return 'Afternoon';
@@ -897,7 +951,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     },
     advanceTimePhase(): void {
       const phase = this.getTimePhaseLabel();
-      if (enka) timeOfDay = phase === 'Night' ? 0.08 : 0.68;
+      if (timeless) timeOfDay = phase === 'Night' ? 0.08 : 0.68;
       else if (phase === 'Day') timeOfDay = 0.36;
       else if (phase === 'Afternoon') timeOfDay = 0.68;
       else timeOfDay = 0.08;
@@ -905,11 +959,13 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     },
     update(dt: number, elapsed: number) {
       riverUniforms.uTime.value = elapsed;
-      if (!enka) timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;
+      skyUniforms.uTime.value = elapsed;
+      if (!timeless) timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;
       applyAtmosphere(timeOfDay);
 
       peak?.update(elapsed);
       abyss?.update(elapsed);
+      inferno?.update(elapsed);
       turnMills?.(elapsed);
 
       for (const p of petals) {

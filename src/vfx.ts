@@ -58,7 +58,7 @@ interface EnemyOrb {
   onCheckHitPlayer: (pos: THREE.Vector3, damage: number) => boolean;
 }
 
-export type PopupKind = 'normal' | 'electro' | 'nature' | 'reaction' | 'player-hit';
+export type PopupKind = 'normal' | 'electro' | 'nature' | 'fire' | 'reaction' | 'player-hit';
 
 /** A self-contained animation; `update` returns true when it has finished. */
 export interface TimedEffect {
@@ -233,9 +233,12 @@ export class VfxSystem {
     this.rings.push({ mesh, mat, age: 0, maxAge: duration, maxRadius });
   }
 
+  /** Drops thrown up by the river: water, unless the map says otherwise. */
+  splashColor = 0xa8e2ef;
+
   spawnWaterRipple(point: THREE.Vector3, splash: boolean, strength = .7): void {
     this.ripple?.(point, splash ? 1.62 : strength);
-    if (splash || strength > .8) this.spawnParticles(point, 0xa8e2ef, splash ? 10 : 3, splash ? 2.6 : 1.25);
+    if (splash || strength > .8) this.spawnParticles(point, this.splashColor, splash ? 10 : 3, splash ? 2.6 : 1.25);
   }
 
   spawnLightning(from: THREE.Vector3, to: THREE.Vector3, color = 0xc084fc): void {
