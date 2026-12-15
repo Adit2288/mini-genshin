@@ -102,7 +102,36 @@ function makeSakuraVariant(treeObj: THREE.Object3D, tintHex: number): THREE.Obje
   return clone;
 }
 
-export async function loadVrmFromUrl(url: string): Promise<VRM | null> {
+/** Limit oversized model textures before the first WebGL upload. Cloned VRM
+ * materials share their Texture.source, so each source is scaled at most once. */
+function fitModelTextures(root: THREE.Object3D): void {
+  const fit = (texture: unknown) => {
+    if (!(texture instanceof THREE.Texture)) return;
+    const image = texture.image;
+    if (!(image instanceof HTMLImageElement || (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap))) return;
+    const scale = 1024 / Math.max(image.width, image.height);
+    if (scale >= 1) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    texture.image = canvas;
+    texture.needsUpdate = true;
+  };
+  root.traverse(node => {
+    if (!(node instanceof THREE.Mesh)) return;
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      Object.values(material).forEach(fit);
+      if (material instanceof THREE.ShaderMaterial) {
+        for (const uniform of Object.values(material.uniforms)) fit(uniform.value);
+      }
+    }
+  });
+}
+
+export async function loadVrmFromUrl(url: string, performanceMode = false): Promise<VRM | null> {
   try {
     const gltf = await gltfLoader.loadAsync(url);
     const vrm = gltf.userData.vrm as VRM | undefined;
@@ -110,6 +139,7 @@ export async function loadVrmFromUrl(url: string): Promise<VRM | null> {
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     VRMUtils.combineSkeletons(gltf.scene);
     VRMUtils.rotateVRM0(vrm);
+    if (performanceMode) fitModelTextures(vrm.scene);
     vrm.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         obj.castShadow = true;
@@ -150,7 +180,7 @@ async function loadAnimSource(url: string): Promise<HumanoidAnimSource | null> {
   }
 }
 
-export async function loadAllGameAssets(): Promise<LoadedGameAssets> {
+export async function loadAllGameAssets(performanceMode = false): Promise<LoadedGameAssets> {
   const [
     heroVrm,
     ultimateMonsterVrm,
@@ -182,8 +212,8 @@ export async function loadAllGameAssets(): Promise<LoadedGameAssets> {
     stoneWall,
     candelabrumRaw,
   ] = await Promise.all([
-    loadVrmFromUrl('./assets/vita-hero.vrm'),
-    loadVrmFromUrl('./assets/shibu-boss.vrm'),
+    loadVrmFromUrl('./assets/vita-hero.vrm', performanceMode),
+    loadVrmFromUrl('./assets/shibu-boss.vrm', performanceMode),
     loadAnimSource('./assets/anims-humanoid.glb'),
     loadGlbSafe(encodeURI('./assets/Katana by Pichuliru - 15A7InejC7.glb')),
     loadGlbSafe(encodeURI('./assets/Shuriken by iPoly3D - w0Bl7XGt2w.glb')),

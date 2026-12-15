@@ -15,6 +15,16 @@
 
 ---
 
+## Playing on a phone
+
+Open the game in a browser with WebGL 2. Choose a hero and tap a map. Landscape gives you the widest view. Portrait also works. Touch devices start in **Performance** mode. Tap the graphics button on the map screen to switch to **High**.
+
+- Use the left stick to walk, run or swim. Swipe the world to turn, pinch to zoom and tap during an intro to skip it.
+- Hold the large gold button for combos. Use the crosshair to lock or release a target, the double chevron to dodge, and the up arrow to jump. Tap it again in the air to glide.
+- The outer buttons use your hero’s skills. The crown lights up when your ultimate is ready. **Menu → Controls** shows each icon and skill. Switching apps pauses play.
+
+For local testing on a trusted Wi-Fi network, run `npm run dev -- --host 0.0.0.0` on your computer after installing dependencies. Open the network URL printed by Vite on your phone.
+
 ## Sound, swimming and movement
 
 | Vita swimming at Wisteria Peak | Elowen treading water in the ruins |
@@ -25,7 +35,7 @@ These views are rendered in the game with High graphics and the HUD hidden.
 
 - Steps change between grass, stone, the wooden bridge and shallow water. Enemy footsteps and impacts move across the stereo field as the camera turns. The river gets louder near the bank.
 - Walk into deep water to swim. Both heroes alternate strokes and kick, then slow down and tread water when you release the movement keys. Look for ripples at each hand and a wake that fades as you stop.
-- Villains turn and accelerate into pursuit. The Gate Warden leans into charges and finishes each swing before returning to guard.
+- Slimes, wardens and bosses pursue from farther away, route around walls and recover faster after attacking. The Gate Warden leans into charges and finishes each swing before returning to guard.
 - Reeds, pebbles, water lilies, weathered surfaces and soft contact shadows give the banks more detail. High graphics also reflects nearby scenery in the water.
 
 ## Maps

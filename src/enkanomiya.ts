@@ -1112,7 +1112,7 @@ export function buildEnkanomiya({
   scene.add(
     stoneBatch.mesh(
       new THREE.MeshToonMaterial({
-        map: stoneTex,
+        name: 'Ashlar', map: stoneTex,
         vertexColors: true,
         gradientMap: getToonGradientMap(),
       })
