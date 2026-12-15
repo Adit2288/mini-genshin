@@ -53,6 +53,9 @@ export interface Enemy {
   aura: 'hydro' | 'none';
   hitFlash: number;
   hopPhase: number;
+  /** Facing follows the combat lane. Travel and the visible rig have inertia. */
+  gait?: { speed: number; yaw: number; lean: number; bank: number; x: number; z: number };
+  followThrough?: number;
 
   // Distinct combat state machine per enemy type
   state: 'idle' | 'chase' | 'windup' | 'lunge' | 'recover' | 'stagger' | 'ultimate';
@@ -436,7 +439,7 @@ export class EnemyManager {
         rightHand.add(scythe);
       }
 
-      if (this.assets.animSource && this.assets.animSource.clips.length > 0) {
+      {
         mixer = new THREE.AnimationMixer(vrmRef.humanoid.normalizedHumanBonesRoot);
         actions = {};
         const clips = buildCharacterClips(vrmRef);
@@ -518,12 +521,12 @@ export class EnemyManager {
     if (!e.mixer || !e.actions) return;
     const next = e.actions[key];
     if (!next) return;
-    next.timeScale = speed;
+    next.setEffectiveTimeScale(speed);
     if (e.currentClip === key && !restart) {
       return;
     }
     const prev = e.currentClip ? e.actions[e.currentClip] : undefined;
-    next.reset().play();
+    next.reset().setEffectiveWeight(1).play();
     if (prev && prev !== next) next.crossFadeFrom(prev, fade, false);
     e.currentClip = key;
   }
@@ -578,6 +581,7 @@ export class EnemyManager {
       if (pos.y < enemy.position.y - 0.2 || pos.y > enemy.position.y + (enemy.type === 'slime' ? 1.7 : 2.8)) continue;
       if (Math.hypot(dx, dz) <= enemy.radius + 0.55) {
         if (arrow) {
+          sound.playArrowHit(pos);
           arrow.struck.add(enemy.id);
           const dmg = Math.round(damage * (0.94 + Math.random() * 0.14));
           this.damageEnemy(enemy, enemy.state === 'ultimate' ? Math.round(dmg * ULTIMATE_GUARD) : dmg, 'nature', vfx);
@@ -646,7 +650,7 @@ export class EnemyManager {
       enemy.bloomTimer = 2;
       // Water feeds the forest: the slime blooms and bursts over its neighbours.
       const at = enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0));
-      sound.playBloom();
+      sound.playBloom(at);
       vfx.spawnDamagePopup(at, 'BLOOM!', 'reaction');
       vfx.spawnShockwaveRing(enemy.position, 0x7ee787, 4, 0.4);
       vfx.spawnParticles(at, 0xffb7d5, 12, 5);
@@ -655,7 +659,7 @@ export class EnemyManager {
       }
       return;
     }
-    sound.playElectroCharged();
+    sound.playElectroCharged(enemy.position);
     vfx.spawnDamagePopup(
       enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0)),
       'ELECTRO-CHARGED!',
@@ -696,7 +700,7 @@ export class EnemyManager {
     if (enemy.dead) return;
     enemy.hp = Math.max(0, enemy.hp - amount);
     enemy.hitFlash = 0.16;
-    sound.playHit(popupKind === 'electro');
+    sound.playHit(popupKind === 'electro', enemy.position, enemy.type);
     vfx.spawnDamagePopup(enemy.position, `${amount}`, popupKind);
     vfx.spawnParticles(
       enemy.position.clone().add(new THREE.Vector3(0, 0.95, 0)),
@@ -741,6 +745,7 @@ export class EnemyManager {
   private beginUltimate(e: Enemy, stage: Stage): void {
     const def = ULTIMATES[e.ultimateId];
     e.state = 'ultimate';
+    e.followThrough = 0;
     e.move = undefined;
     e.staggerTimer = 0;
     e.knockVelocity?.set(0, 0, 0);
@@ -830,6 +835,7 @@ export class EnemyManager {
       const { radius, damage } = eliteMoves.eruption;
       const at = h.mesh.position;
       const color = h.owner.villain?.fx ?? 0xf43f5e;
+      sound.playUltimateImpact(.65, at);
       vfx.spawnShockwaveRing(at, color, radius, 0.4);
       vfx.spawnParticles(at.clone().add(new THREE.Vector3(0, 0.4, 0)), color, 14, 8);
       this.onBossSlamShake?.();
@@ -861,6 +867,8 @@ export class EnemyManager {
   private beginEliteMove(e: Enemy, move: EliteMove, dir: THREE.Vector3): void {
     const spec = eliteMoves[move];
     e.move = move;
+    e.followThrough = 0;
+    sound.playRattle(e.position, e.type === 'hammer');
     e.state = 'windup';
     e.stateTimer = spec.windup;
     e.attackHit = false;
@@ -897,7 +905,13 @@ export class EnemyManager {
     }
     const clip = e.type === 'hammer' ? (move === 'charge' ? 'idle' : 'jumpSlash')
       : move === 'slam' ? 'combo3' : move === 'rush' || move === 'blink' ? 'guard' : move === 'eruption' ? 'combo3' : 'combo2';
-    this.playEnemyClip(e, clip, 0.10, (e.actions?.[clip]?.getClip().duration ?? 1) / (spec.windup + spec.active + 0.4), true);
+    const impact = move === 'hammer' || move === 'slam' || move === 'scythe';
+    const contact = move === 'hammer' ? .5 : move === 'slam' ? .52 : .46;
+    const duration = e.actions?.[clip]?.getClip().duration ?? 1;
+    // Hold the raised pose through the warning. The clip reaches contact on
+    // the same frame as the hit check, then plays out into recovery.
+    const rate = impact ? contact * duration / (spec.windup + spec.active) : duration / (spec.windup + spec.active + .4);
+    this.playEnemyClip(e, clip, .12, rate, true);
   }
 
   private updateElite(e: Enemy, player: PlayerController, dist: number, dir: THREE.Vector3, dt: number,
@@ -906,22 +920,27 @@ export class EnemyManager {
     const move = e.move;
     if (move && (e.state === 'windup' || e.state === 'lunge')) {
       const spec = eliteMoves[move];
+      const remaining = e.stateTimer;
       e.stateTimer -= dt;
       if (e.state === 'windup') {
         if (e.stateTimer > 0) return;
         this.hideTelegraphs(e);
         e.state = 'lunge';
         e.stateTimer = spec.active;
-        if (move === 'charge' || move === 'rush') this.playEnemyClip(e, 'run', 0.06, 1.65, true);
+        if (move === 'charge' || move === 'rush') {
+          sound.playDash(e.position);
+          this.playEnemyClip(e, 'run', .07, 1.76, true);
+        }
+        if (move === 'blink') sound.playDash(e.position);
         if (move === 'crescent') {
           vfx.spawnEnemyOrb(e.position, e.lungeDir, e.villain?.fx ?? 0xd39aff, spec.damage, checkProjectile, true);
-          sound.playSlash(0.78);
+          sound.playSlash(0.78, e.position);
         } else if (move === 'volley') {
           const up = new THREE.Vector3(0, 1, 0);
           for (const angle of VOLLEY) {
             vfx.spawnEnemyOrb(e.position, e.lungeDir.clone().applyAxisAngle(up, angle), e.villain?.fx ?? 0xd39aff, spec.damage, checkProjectile, true);
           }
-          sound.playSlash(0.9);
+          sound.playSlash(0.9, e.position);
         } else if (move === 'eruption') {
           vfx.spawnShockwaveRing(e.position, e.villain?.fx ?? 0xbe80dd, 2.6, 0.4);
           this.spawnEruption(e, player);
@@ -931,7 +950,14 @@ export class EnemyManager {
         }
         return;
       }
-      e.position.addScaledVector(e.lungeDir, spec.speed * dt);
+      // Integrate only the part of the lunge inside this frame.
+      const t0 = 1 - remaining / spec.active;
+      const t1 = Math.min(1, 1 - e.stateTimer / spec.active);
+      const ease = (t: number) => t*t*(3-2*t);
+      e.position.addScaledVector(e.lungeDir, spec.speed * spec.active * (ease(t1) - ease(t0)));
+      if (remaining > .12 && e.stateTimer <= .12 && (move === 'scythe' || move === 'hammer' || move === 'slam')) {
+        sound.playSlash(move === 'scythe' ? .9 : .66, e.position);
+      }
       if (move === 'rush' || move === 'charge') {
         if (!e.attackHit && this.canHitPlayer(e, player, spec.radius, 0)) {
           e.attackHit = true;
@@ -940,6 +966,7 @@ export class EnemyManager {
       }
       if (e.stateTimer > 0) return;
       if (move === 'hammer' || move === 'slam') {
+        sound.playUltimateImpact(boss ? .87 : .73, e.position);
         vfx.spawnShockwaveRing(e.position, boss ? e.villain?.fx ?? 0xbe80dd : 0xd3a064, spec.radius, 0.42);
         if (this.canHitPlayer(e, player, spec.radius)) player.takeDamage(spec.damage, vfx, e.position);
         this.onBossSlamShake?.();
@@ -957,41 +984,123 @@ export class EnemyManager {
       }
       e.state = 'recover';
       e.stateTimer = spec.recovery;
-      this.playEnemyClip(e, boss ? 'guard' : 'idle', 0.16);
+      if (move === 'hammer' || move === 'slam' || move === 'scythe') {
+        e.followThrough = move === 'hammer' ? .51 : .28;
+        const action = e.currentClip && e.actions?.[e.currentClip];
+        if (action) {
+          const contact = move === 'hammer' ? .5 : move === 'slam' ? .52 : .46;
+          const duration = action.getClip().duration;
+          const rate = duration * (1-contact) / (e.followThrough+.14);
+          action.time = Math.max(0, duration * contact - dt * rate);
+          action.setEffectiveTimeScale(rate);
+        }
+      } else this.playEnemyClip(e, boss ? 'guard' : 'idle', .2);
       return;
     }
     if (e.state === 'recover') {
       e.stateTimer -= dt;
+      if (e.followThrough) {
+        e.followThrough = Math.max(0, e.followThrough-dt);
+        if (!e.followThrough) this.playEnemyClip(e, boss ? 'guard' : 'idle', .22);
+      }
       if (e.stateTimer <= 0) { e.state = 'chase'; e.attackCooldown = 0.38; }
       return;
     }
-    const turn = e.attackCount ?? 0;
+    const attackNumber = e.attackCount ?? 0;
     const inReach = dist <= 3.0;
     const atRange = dist >= 4 && dist < (boss ? 14 : 8);
     if (e.attackCooldown <= 0 && (inReach || atRange)) {
       const signature = boss ? e.villain?.signature : null;
       // Every third attack (every second one once awakened) is the villain's signature.
       // Alternate the normal signature with a second pattern as each elite ramps up.
-      const special = signature && turn % (e.phase2Triggered ? 2 : 3) === 1;
+      const special = signature && attackNumber % (e.phase2Triggered ? 2 : 3) === 1;
       const secondary: EliteMove = signature === 'volley' ? 'eruption'
         : signature === 'blink' ? 'volley' : signature === 'eruption' ? 'rush'
         : boss ? 'volley' : 'eruption';
-      const useSecondary = turn % 4 === 2;
-      const next: EliteMove = useSecondary ? secondary : special ? signature : inReach ? (boss ? (turn % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
-        : boss ? (e.phase2Triggered && turn % 2 === 0 ? 'rush' : 'crescent') : 'charge';
-      e.attackCount = turn + 1;
+      const useSecondary = attackNumber % 4 === 2;
+      const next: EliteMove = useSecondary ? secondary : special ? signature : inReach ? (boss ? (attackNumber % 3 === 2 ? 'slam' : 'scythe') : 'hammer')
+        : boss ? (e.phase2Triggered && attackNumber % 2 === 0 ? 'rush' : 'crescent') : 'charge';
+      e.attackCount = attackNumber + 1;
       this.beginEliteMove(e, next, dir);
-    } else if (dist < (getActiveMap() === 'windhaven' ? (boss ? 22 : 16) : getActiveMap() === 'enkanomiya' ? 34 : 28) && !inReach) {
-      const oppositeBank = (player.position.z - getRiverCenterZ(player.position.x)) *
-        (e.position.z - getRiverCenterZ(e.position.x)) < 0;
-      if (oppositeBank && Math.abs(e.position.x) > 1.6) {
-        const approachOffset = getActiveMap() === 'windhaven' ? 16 : getActiveMap() === 'enkanomiya' ? 9.5 : 6;
-        dir.set(-e.position.x, 0, getRiverCenterZ(0) + Math.sign(e.position.z - getRiverCenterZ(e.position.x)) * approachOffset - e.position.z).normalize();
-        e.group.rotation.y = Math.atan2(dir.x, dir.z);
+      return;
+    }
+
+    const gait = e.gait!;
+    const map = getActiveMap();
+    const range = map === 'windhaven' ? (boss ? 22 : 16) : map === 'enkanomiya' ? 34 : 28;
+    const pursuing = dist < range && !inReach && (e.rootTimer ?? 0) <= 0;
+    if (pursuing) {
+      const bank = e.position.z - getRiverCenterZ(e.position.x);
+      const targetBank = player.position.z - getRiverCenterZ(player.position.x);
+      const approach = map === 'windhaven' ? 13.6 : map === 'enkanomiya' ? 8.8 : 6.3;
+      // Approach the near end before crossing. Stay in the bridge lane until
+      // the far bank, even when the player is running diagonally away.
+      if (bank * targetBank < 0 && Math.abs(e.position.x) > 1.5) {
+        dir.set(-e.position.x, 0, getRiverCenterZ(0)+Math.sign(bank)*approach-e.position.z).normalize();
+      } else if (Math.abs(bank) < approach && Math.abs(e.position.x) < 1.8 && Math.abs(targetBank) > approach) {
+        dir.set(-e.position.x, 0, getRiverCenterZ(0)+Math.sign(targetBank)*(approach+.15)-e.position.z).normalize();
       }
-      e.position.addScaledVector(dir, (boss ? e.villain?.speed ?? 3.6 : 2.9) * dt);
-      this.playEnemyClip(e, 'run', 0.15, 0.85);
-    } else this.playEnemyClip(e, boss ? 'guard' : 'idle', 0.18);
+    }
+    const desired = Math.atan2(dir.x,dir.z);
+    const delta = desired-e.group.rotation.y;
+    const turn = Math.atan2(Math.sin(delta),Math.cos(delta));
+    const limit = (boss ? 5.3 : 3.65)*dt;
+    e.group.rotation.y += THREE.MathUtils.clamp(turn,-limit,limit);
+    const maxSpeed = boss ? e.villain?.speed ?? 3.6 : 2.9;
+    const pace = pursuing ? maxSpeed * Math.max(0,Math.cos(turn)) * THREE.MathUtils.smoothstep(dist,2.42,4.6) : 0;
+    const change = (pace < gait.speed ? 13 : boss ? 9.4 : 6.8) * dt;
+    gait.speed += THREE.MathUtils.clamp(pace - gait.speed,-change,change);
+    if ((e.rootTimer ?? 0) > 0) gait.speed = 0;
+    const travelled = Math.hypot(e.position.x-gait.x, e.position.z-gait.z);
+    if (gait.speed > .01) {
+      e.state = 'chase';
+      e.position.x += Math.sin(e.group.rotation.y) * gait.speed * dt;
+      e.position.z += Math.cos(e.group.rotation.y) * gait.speed * dt;
+    }
+
+    // Actual displacement after collisions drives the gait. Do not run in place
+    // when blocked, held by roots, or parked at the water's edge.
+    const speed = dt > 0 ? Math.min(gait.speed,travelled/dt) : 0;
+    if (speed > .21 && riverDepth(e.position.x,e.position.z) <= .8) {
+      const run = boss && speed > (e.currentClip === 'run' ? 2.45 : 2.89);
+      const reference = run ? 4.65 : boss ? 1.95 : 2.03;
+      this.playEnemyClip(e,run ? 'run' : 'walk',.18,THREE.MathUtils.clamp(speed/reference,.42,1.55));
+    } else this.playEnemyClip(e,boss ? 'guard' : 'idle',.2);
+  }
+
+  private animateElite(e: Enemy, dt: number, vfx: VfxSystem) {
+    const gait = e.gait!;
+    const boss = e.type === 'boss';
+    const inStride = e.currentClip === 'run' || e.currentClip === 'walk';
+    const charging = e.state === 'lunge' && (e.move === 'charge' || e.move === 'rush');
+    if (e.state !== 'chase' && e.state !== 'idle') gait.speed = 0;
+    const delta = e.group.rotation.y - gait.yaw;
+    const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+    // The warning always points down the committed lane, even while the body turns.
+    gait.yaw += turn * (1 - Math.exp(-(e.state === 'windup' ? 14 : 10)*dt));
+    const anticipation = e.state === 'windup' && e.move ? 1-e.stateTimer/eliteMoves[e.move].windup : 0;
+    const lean = charging ? .235 : e.followThrough ? .115 :
+      e.state === 'windup' ? (e.move === 'charge' || e.move === 'rush' ? .175 : -.07)*anticipation :
+      gait.speed * .022;
+    gait.lean = THREE.MathUtils.damp(gait.lean,lean,10,dt);
+    gait.bank = THREE.MathUtils.damp(gait.bank,THREE.MathUtils.clamp(-turn*.19,-.095,.095),8,dt);
+    e.visualRoot.rotation.set(gait.lean,gait.yaw-e.group.rotation.y,gait.bank,'YXZ');
+
+    const act = inStride && e.currentClip && e.actions?.[e.currentClip];
+    const before = act ? act.time / act.getClip().duration : 0;
+    e.mixer?.update(dt);
+    if (act && dt > 0 && (charging || gait.speed > .21)) {
+      const after = act.time / act.getClip().duration;
+      const phase = e.currentClip === 'walk' ? .01 : boss ? .065 : .235;
+      const crossed = (p: number) => before > after ? p > before || p <= after : p > before && p <= after;
+      if (crossed(phase) || crossed(phase+.5)) {
+        const wet = riverDepth(e.position.x,e.position.z) > .08;
+        sound.playStride(e.position,!boss,wet);
+        if (wet) vfx.spawnWaterRipple(e.position.clone().setY(WATER_LEVEL),false,.91);
+      }
+    }
+    e.vrm?.update(dt);
+    e.costume?.update(dt);
   }
 
   update(dt: number, player: PlayerController, camera: THREE.Camera, vfx: VfxSystem): void {
@@ -1056,12 +1165,20 @@ export class EnemyManager {
       if (rooted) e.rootTimer = e.rootTimer! - dt;
       const fromX = e.position.x;
       const fromZ = e.position.z;
+      if (e.type !== 'slime') {
+        e.gait ??= { speed: 0, yaw: e.group.rotation.y, lean: 0, bank: 0, x: fromX, z: fromZ };
+        if (e.state === 'stagger' || e.state === 'ultimate') {
+          e.gait.speed = 0;
+          e.followThrough = 0;
+          e.visualRoot.rotation.set(0,0,0);
+        }
+      }
       toPlayer.subVectors(player.position, e.position);
       toPlayer.y = 0;
       const dist = toPlayer.length();
       if (dist > 0.01) {
         toPlayer.divideScalar(dist);
-        if (e.state !== 'lunge' && e.state !== 'windup' && !(e.state === 'ultimate' && e.type === 'hammer')) {
+        if ((e.type === 'slime' && e.state !== 'lunge' && e.state !== 'windup') || (e.state === 'ultimate' && e.type === 'boss')) {
           e.group.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
         }
       }
@@ -1098,8 +1215,14 @@ export class EnemyManager {
       }
       // 1. HYDRO SLIME AI: Stalk -> Spit Hydro Orb at range OR Telegraph + Hydro Lunge Tackle!
       else if (e.type === 'slime') {
-        e.hopPhase += dt * 4.2;
+        const airborne = e.hopPhase % (Math.PI * 2) < Math.PI;
+        e.hopPhase += dt * 6.4;
         const hop = Math.max(0, Math.sin(e.hopPhase));
+        if (airborne && hop === 0 && dist < 14 && e.state !== 'lunge' && e.state !== 'windup') {
+          sound.playWater('slosh',0,e.position);
+          if (riverDepth(e.position.x,e.position.z) > .2)
+            vfx.spawnWaterRipple(e.position.clone().setY(WATER_LEVEL),false,.74);
+        }
 
         if (e.state === 'windup') {
           e.stateTimer -= dt;
@@ -1114,6 +1237,7 @@ export class EnemyManager {
             e.state = 'lunge';
             e.stateTimer = 0.28;
             e.lungeDir.copy(toPlayer);
+            sound.playWater('slosh',0,e.position);
             vfx.spawnParticles(e.position, 0x38bdf8, 6, 3.5);
           }
         } else if (e.state === 'lunge') {
@@ -1137,9 +1261,10 @@ export class EnemyManager {
         } else {
           e.visualRoot.scale.set(1 + (1 - hop) * 0.14, 0.88 + hop * 0.24, 1 + (1 - hop) * 0.14);
           if (dist < 17 && dist > 2.6) {
-            e.position.addScaledVector(toPlayer, (2.2 + hop * 1.3) * dt);
+            e.position.addScaledVector(toPlayer, (1.4 + hop * 4.8) * dt);
             // Spit Hydro Orb from mid-range!
             if (dist > 5.0 && dist < 13.0 && e.attackCooldown <= 0) {
+              sound.playWater('stroke',0,e.position);
               e.attackCooldown = 3.1;
               for (const angle of [-0.22, 0, 0.22]) {
                 const direction = toPlayer.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
@@ -1159,20 +1284,21 @@ export class EnemyManager {
       else {
         if (e.type === 'boss' && !e.phase2Triggered && e.hp <= e.maxHp * 0.5) {
           e.phase2Triggered = true;
+          sound.playUltimateImpact(.7, e.position);
           vfx.spawnShockwaveRing(e.position, e.villain?.fx ?? 0xb36df3, 5, 0.55);
           vfx.spawnDamagePopup(e.position, e.villain?.awakening ?? 'ABYSSAL AWAKENING', 'reaction');
           this.spawnSlime(e.position.x - 3, e.position.z + 2);
           this.spawnSlime(e.position.x + 3, e.position.z + 2);
         }
         this.updateElite(e, player, dist, toPlayer, dt, vfx, checkOrbHitPlayer);
+        e.gait!.x = fromX;
+        e.gait!.z = fromZ;
         if (riverDepth(e.position.x, e.position.z) > 0.8) {
           e.position.x = fromX;
           e.position.z = fromZ;
         }
         e.position.y = getGroundHeight(e.position.x, e.position.z);
-        e.mixer?.update(dt);
-        e.vrm?.update(dt);
-        e.costume?.update(dt);
+        this.animateElite(e,dt,vfx);
       }
 
       // Vines stop walking and lunging, but not a villain that vanishes and reappears.

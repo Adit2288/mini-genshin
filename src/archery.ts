@@ -145,7 +145,7 @@ export class ArrowRain extends Effect {
     while (this.wave < ArrowRain.WAVES && this.t >= ArrowRain.FIRST + this.wave * ArrowRain.GAP) {
       const { mesh, ground } = this.arrows[this.wave * 5];
       this.vfx.spawnParticles(new THREE.Vector3(mesh.position.x, ground + 0.2, mesh.position.z), GREEN, 5, 4);
-      sound.playArrowHit();
+      sound.playArrowHit(mesh.position);
       this.onWave(this.wave++);
     }
     return this.t > end + 0.45;

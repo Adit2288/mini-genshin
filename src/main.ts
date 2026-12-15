@@ -1,3 +1,4 @@
+import { contactShadows } from './surfaces';
 import './style.css';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -5,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { loadAllGameAssets, loadVrmFromFile } from './assets';
-import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, ISLAND_RADIUS, MapId, MAPS, setActiveMap } from './world';
+import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, ISLAND_RADIUS, WATER_LEVEL, MapId, MAPS, setActiveMap } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
@@ -192,7 +193,7 @@ async function initGame(): Promise<void> {
   const elfTextures = loadElfTextures();
   const mapId = await chooseMap();
   // Counts as the click that lets the browser play sound.
-  sound.unlock();
+  sound.unlock(mapId);
   const voice = sound.loadVoice(`./voice/${heroId}.mp3`);
   setActiveMap(mapId);
   const city = mapId === 'windhaven';
@@ -205,7 +206,8 @@ async function initGame(): Promise<void> {
   loadingBanner.classList.add('hidden');
 
   const world = buildWorld(scene, assets.worldPack, lowQuality);
-  const vfx = new VfxSystem(scene, worldUiLayer);
+  const groundActors = contactShadows(scene);
+  const vfx = new VfxSystem(scene, worldUiLayer, world.water.ripple);
   const player = new PlayerController(scene, assets);
 
   let enteredCombat = !enka;
@@ -344,6 +346,7 @@ async function initGame(): Promise<void> {
   function pause(): void {
     if (paused || intro) return;
     paused = true;
+    sound.setPaused(true);
     pausedAt = performance.now();
     keys.clear();
     dragButton = -1;
@@ -354,6 +357,7 @@ async function initGame(): Promise<void> {
   function resume(): void {
     if (!paused) return;
     paused = false;
+    sound.setPaused(false);
     pauseMenuEl.classList.add('hidden');
     (document.activeElement as HTMLElement | null)?.blur();
     // Browsers refuse this for a moment after Esc. Then a click in the world does it.
@@ -371,8 +375,14 @@ async function initGame(): Promise<void> {
   });
   pauseSoundEl.addEventListener('click', toggleMute);
 
+  sound.bindMixer();
+  syncSoundLabel();
   function toggleMute(): void {
-    const muted = sound.toggleMute();
+    sound.toggleMute();
+    syncSoundLabel();
+  }
+  function syncSoundLabel(): void {
+    const muted = sound.muted;
     btnMuteEl.textContent = muted ? '🔇' : '🔊';
     pauseSoundEl.textContent = `Sound: ${muted ? 'off' : 'on'}`;
   }
@@ -834,6 +844,8 @@ async function initGame(): Promise<void> {
       if (comboTimer <= 0) comboHits = 0;
     }
 
+    const shoreline = Math.abs(player.position.z - getRiverCenterZ(player.position.x)) - getRiverHalfWidth(player.position.x);
+    sound.listen(player.position, camYaw, Math.max(0, shoreline) + Math.max(0, player.position.y - 1), player.gliding);
     world.update(dt, elapsed);
 
     const moveInput = computeCameraRelativeMove();
@@ -841,6 +853,7 @@ async function initGame(): Promise<void> {
     if (!enteredCombat && (moveInput.lengthSq() || player.combatActive)) enteredCombat = true;
     intro?.perform(dt);
     const hitEvent = player.update(dt, moveInput, world.obstacles, vfx);
+    world.water.wake(player.position, player.facingYaw, player.waterState === 'swim' ? player.speed : 0, dt);
     if (hitEvent) {
       const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
       if (landed > 0) {
@@ -907,7 +920,7 @@ async function initGame(): Promise<void> {
     orbitFraction = Math.min(fraction, THREE.MathUtils.damp(orbitFraction, 1, 11, dt));
     if (orbitFraction < 1) camera.position.lerp(targetLookAt, 1-Math.max(0.05, orbitFraction));
     const eye = camera.position;
-    eye.y = Math.max(eye.y, getGroundHeight(eye.x, eye.z)+0.48);
+    eye.y = Math.max(eye.y, getGroundHeight(eye.x, eye.z)+0.48, WATER_LEVEL + .32);
     const viewDistance = Math.max(0.01, Math.hypot(eye.x-targetLookAt.x, eye.z-targetLookAt.z));
     targetLookAt.y += (Math.tan(orbitPitch) - Math.tan(viewPitch)) * viewDistance;
     camera.lookAt(targetLookAt);
@@ -918,6 +931,7 @@ async function initGame(): Promise<void> {
 
     enemyMgr.update(enteredCombat && !intro ? dt : 0, player, camera, vfx);
     enemyMgr.resolveCollisions(player, world.obstacles);
+    groundActors(player.position, enemyMgr.enemies);
     vfx.update(dt, camera);
     updateHud();
 

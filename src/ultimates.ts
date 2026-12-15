@@ -308,7 +308,7 @@ class AbyssalHarvest extends EnemyUltimate {
       if (radius <= 0) continue;
       const before = radius - SPEED * dt;
       if (before <= 0) {
-        sound.playUltimateImpact(0.7);
+        sound.playUltimateImpact(0.7, this.center);
         this.stage.shake(0.3);
       }
       u.uWaves.value.setComponent(i, radius < REACH ? radius : -9);
@@ -388,7 +388,7 @@ class DragonheartFall extends EnemyUltimate {
       const { vfx } = this.stage;
       vfx.spawnParticles(rock.center.clone().setY(rock.center.y + 0.5), big ? 0xff8a3c : this.def.color, big ? 46 : 10, big ? 15 : 7);
       this.stage.shake(big ? 0.9 : 0.16);
-      sound.playUltimateImpact(big ? 1 : 0.35);
+      sound.playUltimateImpact(big ? 1 : 0.35, rock.center);
       if (this.distanceTo(rock.center) <= rock.radius && this.airHeight() < (big ? 6 : 1.6)) this.hurt(rock.damage, rock.center, big);
       this.discard(rock.body);
       return true;
@@ -469,7 +469,7 @@ class AbsoluteZero extends EnemyUltimate {
     this.root.add(this.spikes);
     vfx.spawnParticles(this.center.clone().setY(this.center.y + 1), 0xcdf0ff, 40, 13);
     this.stage.shake(0.7);
-    sound.playUltimateImpact(1);
+    sound.playUltimateImpact(1, this.center);
     const safe = this.shelters.some((s) => this.distanceTo(s) <= AbsoluteZero.SHELTER + 0.1);
     if (!safe && this.distanceTo(this.center) <= AbsoluteZero.REACH) {
       vfx.spawnDamagePopup(player.position, 'FROZEN', 'reaction');
@@ -574,7 +574,7 @@ class DevouringEye extends EnemyUltimate {
       this.eye.visible = false;
       vfx.spawnParticles(this.center.clone().setY(this.center.y + 2.4), 0xc77dff, 44, 14);
       this.stage.shake(0.85);
-      sound.playUltimateImpact(1);
+      sound.playUltimateImpact(1, this.center);
       if (this.distanceTo(this.center) <= DevouringEye.RADIUS) this.hurt(this.def.damage, this.center);
     }
     this.field.blast(after);
@@ -629,7 +629,7 @@ class Earthsplitter extends EnemyUltimate {
       return false;
     }
     if (after - dt < 0) {
-      sound.playUltimateImpact(0.5);
+      sound.playUltimateImpact(0.5, this.origin);
       this.stage.shake(0.3);
     }
     const front = after * Earthsplitter.SPEED;
@@ -676,7 +676,7 @@ class TidalBloom extends EnemyUltimate {
       const a = (i / 8) * Math.PI * 2;
       vfx.spawnEnemyOrb(center, new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), this.def.color, 115, this.stage.orbHit);
     }
-    sound.playUltimateImpact(0.35);
+    sound.playUltimateImpact(0.35, center);
     return true;
   }
 }
@@ -691,7 +691,7 @@ const CASTS: Record<UltimateId, new (caster: Caster, stage: Stage, def: Ultimate
 };
 
 export function castUltimate(id: UltimateId, caster: Caster, stage: Stage): Effect {
-  sound.playUltimateCharge(Math.min(1, ULTIMATES[id].release / 3));
+  sound.playUltimateCharge(Math.min(1, ULTIMATES[id].release / 3), caster.position);
   return new CASTS[id](caster, stage, ULTIMATES[id]);
 }
 

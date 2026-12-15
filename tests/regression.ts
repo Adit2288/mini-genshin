@@ -1,3 +1,9 @@
+import { spatialMix } from '../src/audio';
+import cues from '../src/audioCues.json';
+import { buildWater } from '../src/water';
+import { dressShore, shoreHeight } from '../src/shore';
+import { seededRandom } from '../src/world';
+
 import { buildWindhaven } from '../src/windhaven';
 import type { Obstacle } from '../src/world';
 import { test } from 'node:test';
@@ -939,5 +945,162 @@ test('entrances end, or can be skipped at any moment, with the hero ready to pla
     }
   } finally {
     delete (globalThis as any).document;
+  }
+});
+
+test('foley regions are ordered, padded and kept inside the packaged bank', () => {
+  const mp3 = readFileSync('public/audio/foley.mp3');
+  // The generator uses 112 kb/s CBR. Allow for ID3 headers and encoder delay.
+  const seconds = mp3.length*8/112000;
+  let last = 0;
+  for (const list of Object.values(cues)) for (const [start,length] of list) {
+    assert.ok(start >= last && length > .08);
+    last = start + length;
+  }
+  assert.ok(seconds > last && seconds < last+.3);
+  assert.ok(cues.stroke.length > 2 && cues.stone.length > 2 && cues.giant.length > 1);
+});
+
+test('audio rotates with the camera, rolls off with distance and stays finite at the listener', () => {
+  assert.deepEqual(spatialMix(0,0,0), { pan:0, level:1 });
+  assert.ok(spatialMix(4,0,0).pan > .7);
+  assert.ok(spatialMix(4,0,Math.PI).pan < -.7);
+  assert.ok(spatialMix(2,0,0).level > spatialMix(18,0,0).level);
+  assert.equal(spatialMix(0,50,0).level,0);
+});
+
+test('both heroes alternate hand entries, coast to a stop and tread with their heads above water', async t => {
+  const {elf} = await archer();
+  setActiveMap('windhaven');
+  t.after(()=>{ setActiveMap('island'); reset(); player.waterState='dry'; });
+  reset();
+  for (const actor of [player,elf]) {
+    const center = getRiverCenterZ(12);
+    actor.position.set(12,getGroundHeight(12,center),center);
+    const contacts: number[] = [];
+    const fx = { spawnWaterRipple: (p: THREE.Vector3, plunge: boolean, strength: number) => {
+      if (!plunge && strength > .9) contacts.push(p.z - actor.position.z);
+    }};
+    const sample = (name: string) => actor.vrm.humanoid.getNormalizedBoneNode(name).getWorldPosition(new THREE.Vector3());
+    const forward = new THREE.Vector3(1,0,0);
+    for (let i=0; i<175; i++) {
+      actor.update(1/60,forward,[],fx);
+      if (i>30) {
+        assert.ok(sample('head').y > WATER_LEVEL+.06);
+        assert.ok(sample('leftEye').y > WATER_LEVEL+.09);
+      }
+    }
+    assert.equal(actor.currentClipKey,'swim');
+    assert.ok(contacts.length >= 4 && contacts.length <= 5);
+    for(let i=1;i<contacts.length;i++) assert.ok(contacts[i]*contacts[i-1]<0);
+    const start=actor.position.x;
+    for(let i=0;i<115;i++) actor.update(1/60,zero,[],fx);
+    assert.ok(actor.position.x-start>.15 && actor.position.x-start<.85);
+    assert.equal(actor.currentClipKey,'tread');
+    assert.equal(actor.speed,0);
+    assert.ok(sample('head').y > WATER_LEVEL+.1);
+    assert.equal(actor.weaponSocket.visible,false);
+    assert.equal(actor.bowSocket.visible,false);
+  }
+});
+
+test('a swimmer cannot climb onto the bridge by passing through its side', t => {
+  setActiveMap('island');
+  reset();
+  t.after(()=>{reset();player.waterState='dry';});
+  const z = getRiverCenterZ(3);
+  player.position.set(4,getGroundHeight(4,z),z);
+  step(1.7,new THREE.Vector3(-1,0,0));
+  assert.equal(player.waterState,'swim');
+  assert.ok(player.position.x>2.35 && player.position.x<2.45);
+  assert.ok(player.position.y < WATER_LEVEL);
+});
+
+test('bank height uses both triangles of the displayed terrain, even at coarse resolution', () => {
+  const grid = new THREE.PlaneGeometry(2,2,8,8);
+  const pos = grid.attributes.position;
+  for (let i=0; i<pos.count; ++i) pos.setY(i, Math.sin(i*2));
+  const sample = shoreHeight(grid,17);
+  const at = (i: number,j: number) => {
+    const u = i/4-1, v = j/4-1;
+    return sample(17*u*Math.sqrt(1-v*v/2),17*v*Math.sqrt(1-u*u/2));
+  };
+  for (let i=0; i<pos.count; ++i) assert.ok(Math.abs(at(i%9,Math.floor(i/9))-pos.getY(i)) < 1e-6);
+  const a = 4+3*9;
+  assert.ok(Math.abs(at(4.25,3.25)-(.5*pos.getY(a)+.25*(pos.getY(a+1)+pos.getY(a+9)))) < 1e-6);
+  assert.ok(Math.abs(at(4.75,3.75)-(.5*pos.getY(a+10)+.25*(pos.getY(a+1)+pos.getY(a+9)))) < 1e-6);
+});
+
+test('water geometry and shoreline props stay finite, with a bounded pool of ripple uniforms', t => {
+  t.after(()=>setActiveMap('island'));
+  for(const id of ['island','wisteria','windhaven','enkanomiya'] as const) {
+    setActiveMap(id);
+    const world = new THREE.Scene();
+    const water = buildWater(world,true,seededRandom(733),new THREE.Color(),new THREE.Vector3(0,1,0));
+    dressShore(world,true,seededRandom(829));
+    assert.equal(world.children.length,2);
+    for (const obj of world.children) {
+      const mesh = obj as THREE.Mesh;
+      for (const attr of Object.values(mesh.geometry.attributes)) assert.ok(attr.array.every(Number.isFinite));
+    }
+    assert.equal((world.children[0] as any).isReflector,undefined);
+    for(let i=0;i<42;i++) water.ripple(new THREE.Vector3(i,0,0),1);
+    assert.equal(water.uniforms.uSplashes.value.length,6);
+    assert.ok(water.uniforms.uSplashes.value.every(v=>v.x>=36));
+    water.wake(new THREE.Vector3(1,0,0),0,2.35,.2);
+    assert.ok(water.uniforms.uWake.value.z>.5);
+    water.wake(zero,0,0,1);
+    assert.ok(water.uniforms.uWake.value.z<.01);
+  }
+});
+
+test('a Warden reaches the bottom of the swing on contact at 30, 60 and 120 Hz', async t => {
+  const pack=await loader.parseAsync(withoutTextures('public/assets/anims-humanoid.glb'),'');
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800,innerHeight:600};
+  t.after(()=>{delete (globalThis as any).document;delete (globalThis as any).window;reset()});
+  const camera=new THREE.PerspectiveCamera();
+  for(const fps of [30,60,120]) {
+    reset();
+    const mgr=new EnemyManager(new THREE.Scene(),element() as any,{...assets,animSource:{root:pack.scene,clips:pack.animations}});
+    const giant=mgr.enemies.find(e=>e.type==='hammer')!;
+    mgr.enemies=[giant];
+    giant.position.copy(player.position).z-=2.3;
+    giant.attackCooldown=0;
+    for(let i=0;i<fps*1.2 && player.hp===player.maxHp;i++) mgr.update(1/fps,player,camera,vfx);
+    assert.ok(player.hp<player.maxHp);
+    assert.equal(giant.state,'recover');
+    assert.equal(giant.currentClip,'jumpSlash');
+    const clip=giant.actions!.jumpSlash!;
+    assert.ok(Math.abs(clip.time/clip.getClip().duration-.50)<.03);
+    const hand=giant.visualRoot.getObjectByName('PalmR')!.getWorldPosition(new THREE.Vector3());
+    assert.ok(hand.y - giant.position.y < 1);
+  }
+});
+
+test('large enemies turn smoothly, accelerate, then stop walking when rooted', t => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800,innerHeight:600};
+  t.after(()=>{delete (globalThis as any).document;delete (globalThis as any).window;reset()});
+  const camera=new THREE.PerspectiveCamera();
+  for (const kind of ['hammer','boss']) {
+    reset();
+    const mgr=new EnemyManager(new THREE.Scene(),element() as any,assets);
+    const e=mgr.enemies.find(o=>o.type===kind)!;
+    mgr.enemies=[e];
+    e.position.copy(player.position).x-=9;
+    e.attackCooldown=20;
+    mgr.update(1/60,player,camera,vfx);
+    const first=e.gait!.speed;
+    assert.ok(e.group.rotation.y > 0 && e.group.rotation.y < .1);
+    for(let i=0;i<54;i++) mgr.update(1/60,player,camera,vfx);
+    assert.ok(e.gait!.speed>first+2);
+    const from=e.position.clone();
+    mgr.rootEnemy(e,2,vfx);
+    for(let i=0;i<24;i++) mgr.update(1/60,player,camera,vfx);
+    assert.ok(e.position.distanceTo(from)<.001);
+    assert.equal(e.gait!.speed,0);
   }
 });
