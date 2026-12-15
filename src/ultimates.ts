@@ -5,7 +5,7 @@ import type { VillainId } from './villains';
 import { getGroundHeight, ISLAND_RADIUS, Obstacle, riverDepth, WATER_LEVEL } from './world';
 import { sound } from './audio';
 
-export type UltimateId = VillainId | 'warden' | 'slime';
+export type UltimateId = VillainId | 'warden' | 'slime' | 'infernalWarden' | 'magmaSlime';
 
 export interface UltimateDef {
   name: string;
@@ -26,6 +26,8 @@ export const ULTIMATES: Record<UltimateId, UltimateDef> = {
   void: { name: 'THE EYE DEVOURS', hint: 'Run from the eye', color: 0xb04dff, release: 3.4, damage: 1100, exhausted: 2.4 },
   warden: { name: 'EARTHSPLITTER', hint: '', color: 0xf0a050, release: 1.15, damage: 440, exhausted: 1.6 },
   slime: { name: 'TIDAL BLOOM', hint: '', color: 0x38bdf8, release: 1.25, damage: 220, exhausted: 1.2 },
+  infernalWarden: { name: 'HELLSPLITTER', hint: '', color: 0xff5a1e, release: 1.15, damage: 440, exhausted: 1.6 },
+  magmaSlime: { name: 'MAGMA BURST', hint: '', color: 0xff7a22, release: 1.25, damage: 220, exhausted: 1.2 },
 };
 
 /** Hero ultimate. Duration, contact and reach are in `ATTACKS.ultimate`. */
@@ -389,6 +391,7 @@ class DragonheartFall extends EnemyUltimate {
       vfx.spawnParticles(rock.center.clone().setY(rock.center.y + 0.5), big ? 0xff8a3c : this.def.color, big ? 46 : 10, big ? 15 : 7);
       this.stage.shake(big ? 0.9 : 0.16);
       sound.playUltimateImpact(big ? 1 : 0.35, rock.center);
+      sound.playElement(big ? 'meteor' : 'ignite', big ? 0.75 : 0.35, rock.center);
       if (this.distanceTo(rock.center) <= rock.radius && this.airHeight() < (big ? 6 : 1.6)) this.hurt(rock.damage, rock.center, big);
       this.discard(rock.body);
       return true;
@@ -470,6 +473,7 @@ class AbsoluteZero extends EnemyUltimate {
     vfx.spawnParticles(this.center.clone().setY(this.center.y + 1), 0xcdf0ff, 40, 13);
     this.stage.shake(0.7);
     sound.playUltimateImpact(1, this.center);
+    sound.playElement('shatter', 0.7, this.center);
     const safe = this.shelters.some((s) => this.distanceTo(s) <= AbsoluteZero.SHELTER + 0.1);
     if (!safe && this.distanceTo(this.center) <= AbsoluteZero.REACH) {
       vfx.spawnDamagePopup(player.position, 'FROZEN', 'reaction');
@@ -575,6 +579,7 @@ class DevouringEye extends EnemyUltimate {
       vfx.spawnParticles(this.center.clone().setY(this.center.y + 2.4), 0xc77dff, 44, 14);
       this.stage.shake(0.85);
       sound.playUltimateImpact(1, this.center);
+      sound.playElement('implode', 0.8, this.center);
       if (this.distanceTo(this.center) <= DevouringEye.RADIUS) this.hurt(this.def.damage, this.center);
     }
     this.field.blast(after);
@@ -670,7 +675,7 @@ class TidalBloom extends EnemyUltimate {
     const center = this.field.mesh.position;
     const { vfx } = this.stage;
     vfx.spawnShockwaveRing(center, this.def.color, TidalBloom.RADIUS, 0.4);
-    vfx.spawnParticles(center.clone().setY(center.y + 0.8), 0x7dd3fc, 18, 8);
+    vfx.spawnParticles(center.clone().setY(center.y + 0.8), this.def.color, 18, 8);
     if (this.distanceTo(center) <= TidalBloom.RADIUS && this.airHeight() < 1.2) this.hurt(this.def.damage, center);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
@@ -688,12 +693,24 @@ const CASTS: Record<UltimateId, new (caster: Caster, stage: Stage, def: Ultimate
   void: DevouringEye,
   warden: Earthsplitter,
   slime: TidalBloom,
+  infernalWarden: Earthsplitter,
+  magmaSlime: TidalBloom,
+};
+
+/** Sound of the gathering power. */
+const ELEMENTS: Partial<Record<UltimateId, 'ignite' | 'freeze' | 'maw'>> = {
+  ember: 'ignite', rime: 'freeze', void: 'maw', infernalWarden: 'ignite', magmaSlime: 'ignite',
 };
 
 export function castUltimate(id: UltimateId, caster: Caster, stage: Stage): Effect {
   sound.playUltimateCharge(Math.min(1, ULTIMATES[id].release / 3), caster.position);
+  const element = ELEMENTS[id];
+  if (element) sound.playElement(element, 0.55, caster.position);
   return new CASTS[id](caster, stage, ULTIMATES[id]);
 }
+
+/** Glowing copies of the katana's materials. Kept, because building their shaders anew stalls each cast. */
+const swordGlow = new Map<THREE.Material, THREE.Material>();
 
 /** Hero: a storm gathers over the target, then a colossal katana falls out of the sky. */
 export class Heavenfall extends Effect {
@@ -716,7 +733,13 @@ export class Heavenfall extends Effect {
       if (!mesh.isMesh) return;
       // The real katana, lit from within. Cloned, because the hero's own sword uses the originals.
       const glow = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map((original) => {
+        const kept = swordGlow.get(original);
+        if (kept) {
+          this.swordMats.push(kept);
+          return kept;
+        }
         const m = original.clone() as THREE.MeshStandardMaterial;
+        swordGlow.set(original, m);
         m.transparent = true;
         if (m.emissive) {
           m.emissive.setHex(0x3fb4ff);
@@ -793,13 +816,11 @@ export class Heavenfall extends Effect {
     return after > 1.05;
   }
 
+  /** Visible at once, to have its shaders built. */
+  show(): void { this.sword.visible = true; }
+
   private fadeSword(opacity: number): void {
     for (const m of this.swordMats) m.opacity = opacity;
-  }
-
-  dispose(): void {
-    super.dispose();
-    for (const m of this.swordMats) m.dispose();
   }
 }
 
@@ -807,13 +828,14 @@ export class Heavenfall extends Effect {
  * Draw one of every effect material for the first few frames, so their shaders are
  * compiled while the game starts instead of freezing the first ultimate.
  */
-export function warmUltimates(scene: THREE.Scene, at: THREE.Vector3): () => void {
+export function warmUltimates(scene: THREE.Scene, at: THREE.Vector3, katana: THREE.Object3D | null = null): () => void {
   const group = new THREE.Group();
   const spot = new THREE.Vector3(at.x, 0, at.z);
   const eyeStage = { scene: group as unknown as THREE.Scene, player: { position: spot }, obstacles: [] } as unknown as Stage;
   const caster = { position: spot, group: new THREE.Group(), visualRoot: new THREE.Group() };
   new DevouringEye(caster, eyeStage, ULTIMATES.void);
-  group.add(meteorRock(0.1), beam(0.1, 0.1, 0.1, 0xffffff), spikeField([{ x: spot.x, z: spot.z, size: 0.1 }], spot, 0xffffff, 0xffffff));
+  if (katana) new Heavenfall(group as unknown as THREE.Scene, spot, 1, 1, 0, katana, null as unknown as VfxSystem).show();
+  group.add(lightning(spot, spot.clone().setY(1), 0xffffff), meteorRock(0.1), beam(0.1, 0.1, 0.1, 0xffffff), spikeField([{ x: spot.x, z: spot.z, size: 0.1 }], spot, 0xffffff, 0xffffff));
   group.traverse((o) => { o.frustumCulled = false; });
   group.scale.setScalar(0.001);
   group.position.copy(at);

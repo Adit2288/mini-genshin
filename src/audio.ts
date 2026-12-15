@@ -7,6 +7,8 @@ type Channel = 'effects' | 'ambience' | 'voice';
 type Mix = Record<Channel, number>;
 export type Surface = 'grass' | 'stone' | 'wood' | 'wade';
 
+export interface VoicePart { from?: number; length?: number; duck?: number }
+
 export interface VoiceClip {
   readonly playing: boolean;
   readonly time: number;
@@ -111,7 +113,7 @@ class SoundEngine {
     const response = await fetch('./audio/foley.mp3');
     if (!response.ok) throw new Error('Audio bank missing');
     this.bank = await ctx.decodeAudioData(await response.arrayBuffer());
-    const bed = (key: 'wind' | 'cave' | 'river') => {
+    const bed = (key: 'wind' | 'cave' | 'river' | 'abyss' | 'lava') => {
       const bus = ctx.createGain();
       bus.gain.value = 0;
       bus.connect(this.buses!.ambience);
@@ -129,8 +131,8 @@ class SoundEngine {
       }
       return bus;
     };
-    this.wind = bed(this.map === 'enkanomiya' ? 'cave' : 'wind');
-    this.stream = bed('river');
+    this.wind = bed(this.map === 'enkanomiya' ? 'cave' : this.map === 'inferno' ? 'abyss' : 'wind');
+    this.stream = bed(this.map === 'inferno' ? 'lava' : 'river');
   }
 
   /** Update the mix at a low rate, independently from the frame rate. */
@@ -142,8 +144,8 @@ class SoundEngine {
     if (!this.ctx || !this.wind || !this.stream || this.ctx.currentTime < this.nextMix) return;
     const now = this.ctx.currentTime;
     this.nextMix = now + .08;
-    const windVolume = gliding ? .32 : this.map === 'enkanomiya' ? .15 : .115;
-    const riverVolume = .23 * Math.exp(-Math.max(0, shore) / 4.8);
+    const windVolume = gliding ? .32 : this.map === 'enkanomiya' ? .15 : this.map === 'inferno' ? .19 : .115;
+    const riverVolume = (this.map === 'inferno' ? .42 : .23) * Math.exp(-Math.max(0, shore) / 4.8);
     this.wind.gain.setTargetAtTime(windVolume, now, .27);
     this.stream.gain.setTargetAtTime(riverVolume, now, .22);
   }
@@ -211,7 +213,7 @@ class SoundEngine {
   }
 
   /** Null when the browser does not allow sound yet, or the game is muted. */
-  playVoice(recording: AudioBuffer): VoiceClip | null {
+  playVoice(recording: AudioBuffer, part: VoicePart = {}): VoiceClip | null {
     const ctx = this.ctx;
     // A suspended context would blurt the line out later.
     if (this.muted || !this.buses || !ctx || ctx.state !== 'running') return null;
@@ -223,13 +225,13 @@ class SoundEngine {
     const wave = new Float32Array(meter.fftSize);
     source.connect(meter).connect(gain).connect(this.buses.voice);
     const fx = this.buses.effects.gain;
-    if (this.mix.voice > 0) fx.setTargetAtTime(this.mix.effects * .48, ctx.currentTime, .035);
+    if (this.mix.voice > 0) fx.setTargetAtTime(this.mix.effects * (part.duck ?? .48), ctx.currentTime, .035);
     let playing = true;
     source.onended = () => {
       playing = false;
       fx.setTargetAtTime(this.mix.effects, ctx.currentTime, .16);
     };
-    source.start();
+    source.start(0, part.from ?? 0, part.length);
     const started = ctx.currentTime;
     return {
       get time() { return ctx.currentTime - started; },
@@ -269,6 +271,14 @@ class SoundEngine {
   }
   playElectroCharged(at?: Point) { this.play('crackle', .37, 1, at); }
   playBurst() { this.play('burst', .65); }
+  playUltimateOpening(hero: 'vita' | 'elowen') { this.play(hero === 'vita' ? 'surge' : 'grove', .6); }
+  playThunder(strength = 1, at?: Point) { this.play('thunder', .72 * strength, 1, at); }
+  playWorldtree() { this.play('worldtree', .62); }
+  playSizzle() { this.play('sizzle', .5); }
+  playGeyser(at: Point) { this.play('geyser', .6, 1, at); }
+  playGeyserWarning(at: Point) { this.play('hiss', .4, 1, at); }
+  /** What a caster's power sounds like, on top of the common charge and impact. */
+  playElement(key: 'ignite' | 'meteor' | 'freeze' | 'shatter' | 'maw' | 'implode', gain: number, at?: Point) { this.play(key, gain, 1, at); }
   playUltimateCharge(strength = 1, at?: Point) { this.play('charge', .29 + strength * .2, 1.16 - .25 * strength, at); }
   playUltimateImpact(strength = 1, at?: Point) { this.play('slam', .28 + .58 * strength, 1.12 - .21 * strength, at); }
   playDash(at?: Point) { this.play('cloth', .49, 1, at); }

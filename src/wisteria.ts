@@ -45,13 +45,13 @@ export function isSanctuaryPaved(x: number, z: number): boolean {
   return PAVILIONS.some((p) => Math.hypot(x - p.x, z - p.z) < 4.4);
 }
 
-function randomSource(seed: number): () => number {
+export function randomSource(seed: number): () => number {
   let s = seed;
   return () => (s = (s * 16807) % 2147483647) / 2147483647;
 }
 
 /** Collects coloured shapes and merges them, so a whole building costs one draw call. */
-class Batch {
+export class Batch {
   private list: THREE.BufferGeometry[] = [];
 
   add(source: THREE.BufferGeometry, color: number, place?: THREE.Matrix4, toColor?: (x: number, y: number, z: number, out: THREE.Color) => void): void {
@@ -97,7 +97,7 @@ class Batch {
   }
 }
 
-function canvasTexture(w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+export function canvasTexture(w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;

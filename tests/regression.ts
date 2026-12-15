@@ -21,9 +21,15 @@ import { HeroIntro, INTROS } from '../src/intro';
 import { dressElf } from '../src/elf';
 import { ArrowFlight, ArrowRain } from '../src/archery';
 import { HERO_ULTIMATE, ULTIMATES } from '../src/ultimates';
+import { VILLAIN_LINES, VillainVoice } from '../src/villainVoice';
+import villainClips from '../src/villainLines.json';
 import { ENKA, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, getTerrainOnlyHeight, districtName, ISLAND_RADIUS, riverDepth, setActiveMap, SUMMIT, WATER_LEVEL } from '../src/terrain';
 import { buildEnkanomiya, ENKA_TREES } from '../src/enkanomiya';
 import { buildWisteriaPeak, WISTERIA_TREES } from '../src/wisteria';
+import { buildInferno, GEYSER_VENTS } from '../src/inferno';
+import { buildLava, lavaTile } from '../src/lava';
+import { FireGeysers, GEYSER } from '../src/geysers';
+import { INFERNO, lavaShore } from '../src/terrain';
 import { prepareKatana } from '../src/assets';
 import { buildSlime, buildWarden } from '../src/minions';
 import { dressVillain, VILLAIN_ORDER, VILLAINS, villainForWave } from '../src/villains';
@@ -367,6 +373,53 @@ test('hero ultimate needs a full charge, strikes in order and cannot be interrup
   assert.equal(player.actionKind, 'none');
   assert.equal(player.vrm.scene.position.y, 0);
   reset();
+});
+
+test('the opening scene holds the ultimate back, spends the charge once and keeps its target', () => {
+  reset();
+  player.ultimateCharge = 100;
+  const target = player.position.clone().add(new THREE.Vector3(0, 0, 5));
+  const held: (() => void)[] = [];
+  player.openUltimate = (cast: () => void) => { held.push(cast); player.beginIntro(); player.act('vow', 0); };
+  try {
+    assert.equal(player.triggerUltimate(vfx, target), true);
+    for (let i = 0; i < 120; i++) assert.equal(player.update(1 / 60, new THREE.Vector3(0, 0, 1), [], vfx), null);
+    assert.equal(held.length, 1);
+    assert.equal(player.isCastingUltimate, false);
+    assert.equal(player.ultimateCharge, 100);
+    // The blade points at the sky for the lightning.
+    assert.ok(player.bladeTip().y > player.position.y + 1.9, `tip at ${player.bladeTip().y - player.position.y}`);
+    player.endIntro(false);
+    held[0]();
+    assert.equal(player.isCastingUltimate, true);
+    assert.equal(player.ultimateCharge, 0);
+    const hits = step(ATTACKS.ultimate.duration);
+    assert.equal(hits.length, HERO_ULTIMATE.ticks.length + 1);
+    assert.ok(hits.every((h: any) => Math.hypot(h.origin.x - target.x, h.origin.z - target.z) < 0.01));
+  } finally { player.openUltimate = null; }
+});
+
+test('villains take turns with their lines, finish them while casting and fall silent when defeated', () => {
+  for (const [id, lines] of Object.entries(VILLAIN_LINES)) {
+    const clips = (villainClips as any)[id];
+    assert.equal(clips.length, lines.length, id);
+    for (const [from, length] of clips) assert.ok(from >= 0 && length > 1 && length < 4.5, `${id}: ${length}`);
+  }
+  const shown: any = { textContent: '', style: { setProperty() {} } };
+  const voice = new VillainVoice(Promise.resolve(null), shown);
+  for (const line of [0, 1, 0]) {
+    voice.speak('ember', 0xffffff);
+    assert.equal(shown.textContent, VILLAIN_LINES.ember[line]);
+    voice.update(1, true);
+    assert.notEqual(shown.textContent, '');
+    voice.update(4, true);
+    assert.equal(shown.textContent, '');
+  }
+  voice.speak('rime', 0xffffff);
+  voice.update(0.1, false);
+  assert.equal(shown.textContent, '');
+  voice.speak('warden', 0xffffff);
+  assert.equal(shown.textContent, '');
 });
 
 test('every enemy ultimate hits a player who ignores it and can be escaped on foot', () => {
@@ -793,6 +846,157 @@ test('every bow shot looses its arrow at the marked moment, along the bow and to
 });
 
 /** A first wave without a browser page. */
+/** Runs with the Infernal Abyss selected and a stand-in for the page. */
+function inAbyss(run: (element: () => any) => void): void {
+  const context = new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true });
+  const element = () => ({ style: {}, appendChild() {}, remove() {}, getContext: () => context });
+  (globalThis as any).document = { createElement: element };
+  (globalThis as any).window = { innerWidth: 800, innerHeight: 600 };
+  setActiveMap('inferno');
+  reset();
+  player.hp = player.maxHp;
+  try { run(element); } finally {
+    setActiveMap('island');
+    reset();
+    player.hurled = null;
+    player.hp = player.maxHp;
+    player.velY = 0;
+    player.knockVelocity.set(0, 0, 0);
+    delete (globalThis as any).document;
+    delete (globalThis as any).window;
+  }
+}
+
+test('Infernal Abyss: dry road from the gate to the throne, and the tyrant follows back over the bridge', () => inAbyss((element) => {
+  const world = new THREE.Scene();
+  const lava = buildLava(world, seededRandom(733), new THREE.Color(), new THREE.Vector3(0, 1, 0));
+  const obstacles: Obstacle[] = [];
+  buildInferno({ scene: world, obstacles, lanternLights: [], lava: lava.uniforms });
+  world.traverse((o: any) => {
+    if (o.geometry) for (const a of Object.values(o.geometry.attributes) as any[]) assert.ok(a.array.every(Number.isFinite), o.name);
+    if (o.isInstancedMesh) assert.ok(o.instanceMatrix.array.every(Number.isFinite));
+  });
+  for (let a = 0; a < 6.28; a += 0.3) for (const r of [2, 7, 12.5]) {
+    assert.ok(Math.abs(getTerrainOnlyHeight(Math.cos(a) * r, INFERNO.throneZ + Math.sin(a) * r) - INFERNO.high) < 0.05);
+  }
+  for (const v of GEYSER_VENTS) {
+    assert.ok(lavaShore(v.x, v.z) > GEYSER.radius);
+    assert.ok(obstacles.every((o) => Math.hypot(o.x - v.x, o.z - v.z) > o.radius + 0.5), `vent ${v.x},${v.z} is blocked`);
+  }
+  for (const [from, to] of [[22, INFERNO.throneZ], [INFERNO.throneZ, 22]]) {
+    reset();
+    player.position.set(0, getGroundHeight(0, from), from);
+    const way = new THREE.Vector3(0, 0, Math.sign(to - from));
+    for (let i = 0; i < 120 * 22 && (to - player.position.z) * way.z > 0; i++) {
+      player.update(1 / 120, way, obstacles, vfx);
+      assert.equal(player.waterState, 'dry');
+    }
+    assert.ok((to - player.position.z) * way.z <= 0, `stopped at z=${player.position.z}`);
+    assert.equal(player.hp, player.maxHp);
+  }
+  // Every boss move aside, the chase never leaves the road or enters the lava.
+  const manager: any = new EnemyManager(new THREE.Scene(), element() as any, assets, undefined, undefined, 'ember');
+  const boss = manager.enemies.find((e: any) => e.type === 'boss');
+  assert.equal(boss.name, VILLAINS.ember.name);
+  assert.ok(manager.enemies.filter((e: any) => e.type === 'slime').every((e: any) => e.name === 'Magma Slime' && e.aura === 'pyro'));
+  assert.ok(manager.enemies.filter((e: any) => e.type === 'hammer').every((e: any) => e.name === 'Infernal Warden'));
+  const camera = new THREE.PerspectiveCamera();
+  for (let i = 0; i < 60 * 40 && boss.position.z < 9; i++) {
+    const z = Math.min(14, boss.position.z + 9);
+    player.position.set(z > 8 ? 6 : 0, getGroundHeight(0, z), z);
+    manager.enemies = [boss];
+    boss.attackCooldown = 9;
+    manager.update(1 / 60, player, camera, vfx);
+    manager.resolveCollisions(player, obstacles);
+    assert.ok(riverDepth(boss.position.x, boss.position.z) < 0.1);
+  }
+  assert.ok(boss.position.z >= 6, `boss stuck at ${boss.position.toArray()}`);
+}));
+
+test('lava burns a tenth of full health once, and throws the hero back to the side they came from', () => inAbyss(() => {
+  const still = new THREE.Vector3();
+  const burn = (x: number, z: number, way: THREE.Vector3, before?: () => void) => {
+    reset();
+    player.hp = player.maxHp;
+    player.position.set(x, getGroundHeight(x, z), z);
+    before?.();
+    let i = 0;
+    for (; i < 600 && player.hp === player.maxHp; i++) player.update(1 / 60, way, [], vfx);
+    assert.ok(i < 600, 'never touched the lava');
+    for (let k = 0; k < 90; k++) {
+      player.update(1 / 60, still, [], vfx);
+      assert.equal(player.waterState, 'dry');
+    }
+    assert.equal(player.hp, player.maxHp - Math.round(player.maxHp * 0.1));
+    assert.ok(lavaShore(player.position.x, player.position.z) > 0.5);
+    assert.ok(Math.abs(player.position.y - getGroundHeight(player.position.x, player.position.z)) < 0.05);
+  };
+  const north = new THREE.Vector3(0, 0, -1), south = new THREE.Vector3(0, 0, 1), east = new THREE.Vector3(1, 0, 0);
+  for (const x of [-40, -12, 12, 40]) {
+    const centre = getRiverCenterZ(x), half = getRiverHalfWidth(x);
+    burn(x, centre + half + 3, north);
+    assert.ok(player.position.z > centre);
+    burn(x, centre - half - 3, south);
+    assert.ok(player.position.z < centre);
+  }
+  // Off the side of the bridge, into a pool under the falls, while protected, and from the air
+  burn(0, getRiverCenterZ(0), east);
+  burn(INFERNO.pools[1].x, INFERNO.pools[1].z + 5, north);
+  burn(12, getRiverCenterZ(12) + getRiverHalfWidth(12) + 3, north, () => { player.iFrameTimer = 99; });
+  burn(12, getRiverCenterZ(12), still, () => { player.position.y = 6; player.grounded = false; player.gliding = true; player.velY = -1; });
+
+  // The last touch defeats, and the hero starts again at the gate.
+  reset();
+  player.hp = 10;
+  player.position.set(12, WATER_LEVEL - 0.5, getRiverCenterZ(12));
+  player.update(1 / 60, still, [], vfx);
+  assert.ok(player.isDefeated);
+  for (let k = 0; k < 200; k++) player.update(1 / 60, still, [], vfx);
+  assert.equal(player.hp, player.maxHp);
+  assert.equal(player.position.z, 22);
+}));
+
+test('fire geysers warn first, then burn everyone on them once, enemies included', () => inAbyss((element) => {
+  const geysers = new FireGeysers(new THREE.Scene(), [{ x: 0, z: -18 }], lavaTile(seededRandom(1)));
+  const manager: any = new EnemyManager(new THREE.Scene(), element() as any, assets);
+  const warden = manager.enemies.find((e: any) => e.type === 'hammer');
+  const slime = manager.enemies.find((e: any) => e.type === 'slime');
+  const burn = (e: any, from: THREE.Vector3) => manager.scorch(e, from, GEYSER.enemyDamage, vfx);
+  const eruption = (standing: boolean) => {
+    reset();
+    player.hp = player.maxHp;
+    player.position.set(standing ? 0.5 : GEYSER.radius + 0.4, getGroundHeight(0, -18), -18);
+    warden.position.set(0.6, player.position.y, -18);
+    slime.position.set(9, player.position.y, -18);
+    warden.hp = warden.maxHp;
+    let waited = 0;
+    for (; !geysers.vents[0].burning; waited += 1 / 60) {
+      geysers.update(1 / 60, player, manager.enemies, vfx, burn);
+      if (geysers.vents[0].burning) break;
+      assert.equal(player.hp, player.maxHp);
+      assert.equal(warden.hp, warden.maxHp);
+    }
+    for (let i = 0; i < 70; i++) {
+      player.iFrameTimer = 0;
+      warden.position.set(0.6, player.position.y, -18);
+      geysers.update(1 / 60, player, manager.enemies, vfx, burn);
+    }
+    assert.equal(warden.maxHp - warden.hp, GEYSER.enemyDamage);
+    assert.equal(slime.hp, slime.maxHp);
+    return waited;
+  };
+  eruption(true);
+  assert.equal(player.maxHp - player.hp, GEYSER.playerDamage);
+  assert.ok(eruption(false) > GEYSER.warning);
+  assert.equal(player.hp, player.maxHp);
+  // Lightning on a burning slime blows up over its neighbours.
+  slime.position.set(0, 1, -10);
+  warden.position.set(2, 1, -10);
+  const before = [slime.hp, warden.hp];
+  manager.tryTriggerReaction(slime, 'electro', vfx);
+  assert.ok(slime.hp < before[0] && warden.hp < before[1]);
+}));
+
 function patrol(): any {
   const element = () => ({ style: {}, appendChild() {}, remove() {} });
   (globalThis as any).document = { createElement: element };

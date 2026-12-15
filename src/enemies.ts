@@ -6,7 +6,7 @@ import { buildCharacterClips, buildKnightReactions, LOOPING_MOTIONS, MotionKey }
 import type { Obstacle } from './world';
 type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
-import { getActiveMap, getGroundHeight, getRiverCenterZ, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
+import { getActiveMap, getBridgeDeckHeight, getGroundHeight, getRiverCenterZ, INFERNO, lavaExit, lavaShore, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { VfxSystem } from './vfx';
 import { buildSlime, buildWarden, Slime } from './minions';
@@ -50,7 +50,7 @@ export interface Enemy {
   hp: number;
   maxHp: number;
   radius: number;
-  aura: 'hydro' | 'none';
+  aura: 'hydro' | 'pyro' | 'none';
   hitFlash: number;
   hopPhase: number;
   /** Facing follows the combat lane. Travel and the visible rig have inertia. */
@@ -159,6 +159,18 @@ export class EnemyManager {
       this.spawnUltimateBoss(0, -78, wave);
       return;
     }
+    if (getActiveMap() === 'inferno') {
+      // Field of Chains
+      this.spawnSlime(-4.5, -11);
+      this.spawnSlime(4.8, -12);
+      this.spawnHammerBrute(-1.5, -17);
+      this.spawnHammerBrute(4.5, -23);
+      if (wave >= 2) this.spawnSlime(-5.5, -22);
+      // Throne of Embers
+      if (wave >= 3) this.spawnHammerBrute(-6, INFERNO.throneZ + 5);
+      this.spawnUltimateBoss(0, INFERNO.throneZ, wave);
+      return;
+    }
     if (getActiveMap() === 'enkanomiya') {
       // Camp 1: The Narrows / Bridge of Helios south approach (dry ground, flanking sightline)
       this.spawnSlime(-3.8, 7.8);
@@ -242,6 +254,11 @@ export class EnemyManager {
         if (Math.abs(e.position.x - o.x) < limit && Math.abs(e.position.z - o.z) < limit)
           separate(e.position, new THREE.Vector3(o.x, 0, o.z), limit, 1);
       }
+      // Only slimes can stand the lava.
+      if (e.type !== 'slime' && lavaShore(e.position.x, e.position.z) < 0 && getBridgeDeckHeight(e.position.x, e.position.z) === null) {
+        const exit = lavaExit(e.position.x, e.position.z, 0.1);
+        e.position.set(exit.x, e.position.y, exit.z);
+      }
       if (e.type === 'slime' && riverDepth(e.position.x, e.position.z) > 0.2) {
         e.position.y = WATER_LEVEL - 0.18 + 0.09 * Math.sin(e.hopPhase);
       } else if (e.type !== 'slime') e.position.y = getGroundHeight(e.position.x, e.position.z);
@@ -274,10 +291,11 @@ export class EnemyManager {
     const visualRoot = new THREE.Group();
     group.add(visualRoot);
 
-    const slime = buildSlime();
+    const fiery = getActiveMap() === 'inferno';
+    const slime = buildSlime(fiery ? 'magma' : 'hydro');
     visualRoot.add(slime.object);
 
-    const teleRing = this.createTelegraphRing(1.1, 1.35, 0x38bdf8);
+    const teleRing = this.createTelegraphRing(1.1, 1.35, fiery ? 0xff7a22 : 0x38bdf8);
     group.add(teleRing);
 
     this.scene.add(group);
@@ -285,8 +303,8 @@ export class EnemyManager {
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'slime',
-      name: 'Hydro Slime',
-      ultimateId: 'slime',
+      name: fiery ? 'Magma Slime' : 'Hydro Slime',
+      ultimateId: fiery ? 'magmaSlime' : 'slime',
       ultimateTimer: 0,
       homePos: new THREE.Vector3(x, gy, z),
       group,
@@ -295,7 +313,7 @@ export class EnemyManager {
       hp: 900,
       maxHp: 900,
       radius: 0.85,
-      aura: 'hydro',
+      aura: fiery ? 'pyro' : 'hydro',
       hitFlash: 0,
       hopPhase: Math.random() * Math.PI * 2,
       state: 'idle',
@@ -314,6 +332,7 @@ export class EnemyManager {
   }
 
   spawnHammerBrute(x: number, z: number): void {
+    const fiery = getActiveMap() === 'inferno';
     const group = new THREE.Group();
     const gy = getGroundHeight(x, z);
     group.position.set(x, gy, z);
@@ -325,7 +344,7 @@ export class EnemyManager {
     let actions: Partial<Record<EnemyMotion, THREE.AnimationAction>> | undefined;
 
     if (this.assets.animSource && this.assets.animSource.clips.length > 0) {
-      const knight = buildWarden(this.assets.animSource.root);
+      const knight = buildWarden(this.assets.animSource.root, fiery ? 'infernal' : 'gate');
       visualRoot.add(knight);
 
       mixer = new THREE.AnimationMixer(knight);
@@ -375,8 +394,8 @@ export class EnemyManager {
     const enemy: Enemy = {
       id: this.nextId++,
       type: 'hammer',
-      name: z < -30 ? 'City Warden' : 'Gate Warden',
-      ultimateId: 'warden',
+      name: fiery ? 'Infernal Warden' : z < -30 ? 'City Warden' : 'Gate Warden',
+      ultimateId: fiery ? 'infernalWarden' : 'warden',
       ultimateTimer: 0,
       homePos: new THREE.Vector3(x, gy, z),
       group,
@@ -643,8 +662,36 @@ export class EnemyManager {
     this.playEnemyClip(enemy, heavy ? 'stagger' : 'hurt', 0.04, 1, true);
   }
 
+  /** Lightning or leaves on a burning slime: it blows up over everyone near it. */
+  private ignite(enemy: Enemy, element: 'electro' | 'nature', vfx: VfxSystem): void {
+    if ((enemy.bloomTimer ?? 0) > 0) return;
+    const electro = element === 'electro';
+    enemy.bloomTimer = electro ? 0.6 : 2;
+    const at = enemy.position.clone().add(new THREE.Vector3(0, 0.7, 0));
+    sound.playUltimateImpact(0.3, at);
+    vfx.spawnDamagePopup(at, electro ? 'OVERLOADED!' : 'WILDFIRE!', 'reaction');
+    vfx.spawnShockwaveRing(enemy.position, electro ? 0xff6ad0 : 0xff8a2a, 4.5, 0.4);
+    vfx.spawnParticles(at, 0xff7a22, 12, 6);
+    for (const other of this.enemies) {
+      if (other.dead || other.position.distanceTo(enemy.position) >= 4.5) continue;
+      this.damageEnemy(other, other === enemy ? 190 : 205, 'fire', vfx);
+      if (other !== enemy) this.flinch(other, other.position.clone().sub(enemy.position), false, 3, true);
+    }
+  }
+
+  /** Caught in a fire geyser. */
+  scorch(enemy: Enemy, from: THREE.Vector3, damage: number, vfx: VfxSystem): void {
+    this.damageEnemy(enemy, enemy.state === 'ultimate' ? Math.round(damage * ULTIMATE_GUARD) : damage, 'fire', vfx);
+    const away = enemy.position.clone().sub(from).setY(0);
+    this.flinch(enemy, away.lengthSq() > 0.01 ? away : new THREE.Vector3(0, 0, 1), true, 4);
+  }
+
   private tryTriggerReaction(enemy: Enemy, element: 'physical' | 'electro' | 'nature', vfx: VfxSystem): void {
-    if (element === 'physical' || enemy.aura !== 'hydro' || enemy.dead) return;
+    if (element === 'physical' || enemy.aura === 'none' || enemy.dead) return;
+    if (enemy.aura === 'pyro') {
+      this.ignite(enemy, element, vfx);
+      return;
+    }
     if (element === 'nature') {
       if ((enemy.bloomTimer ?? 0) > 0) return;
       enemy.bloomTimer = 2;
@@ -694,7 +741,7 @@ export class EnemyManager {
   private damageEnemy(
     enemy: Enemy,
     amount: number,
-    popupKind: 'normal' | 'electro' | 'nature',
+    popupKind: 'normal' | 'electro' | 'nature' | 'fire',
     vfx: VfxSystem
   ): void {
     if (enemy.dead) return;
@@ -704,7 +751,7 @@ export class EnemyManager {
     vfx.spawnDamagePopup(enemy.position, `${amount}`, popupKind);
     vfx.spawnParticles(
       enemy.position.clone().add(new THREE.Vector3(0, 0.95, 0)),
-      popupKind === 'electro' ? 0xc084fc : popupKind === 'nature' ? 0x8dffab : 0x67e8f9,
+      popupKind === 'electro' ? 0xc084fc : popupKind === 'nature' ? 0x8dffab : popupKind === 'fire' ? 0xff7a22 : 0x67e8f9,
       6,
       4.5
     );
@@ -712,7 +759,7 @@ export class EnemyManager {
     if (enemy.hp <= 0) {
       enemy.dead = true;
       this.defeatedCount++;
-      vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), 0x38bdf8, 18, 7);
+      vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), getActiveMap() === 'inferno' ? 0xff7a22 : 0x38bdf8, 18, 7);
       enemy.deathTimer = 0.85;
       enemy.staggerTimer = 0;
       enemy.hpBarEl.style.display = 'none';
@@ -1027,12 +1074,12 @@ export class EnemyManager {
 
     const gait = e.gait!;
     const map = getActiveMap();
-    const range = map === 'windhaven' ? (boss ? 22 : 16) : map === 'enkanomiya' ? 34 : 28;
+    const range = map === 'windhaven' ? (boss ? 22 : 16) : map === 'enkanomiya' ? 34 : map === 'inferno' ? (boss ? 26 : 30) : 28;
     const pursuing = dist < range && !inReach && (e.rootTimer ?? 0) <= 0;
     if (pursuing) {
       const bank = e.position.z - getRiverCenterZ(e.position.x);
       const targetBank = player.position.z - getRiverCenterZ(player.position.x);
-      const approach = map === 'windhaven' ? 13.6 : map === 'enkanomiya' ? 8.8 : 6.3;
+      const approach = map === 'windhaven' ? 13.6 : map === 'enkanomiya' ? 8.8 : map === 'inferno' ? 8.2 : 6.3;
       // Approach the near end before crossing. Stay in the bridge lane until
       // the far bank, even when the player is running diagonally away.
       if (bank * targetBank < 0 && Math.abs(e.position.x) > 1.5) {
@@ -1238,7 +1285,7 @@ export class EnemyManager {
             e.stateTimer = 0.28;
             e.lungeDir.copy(toPlayer);
             sound.playWater('slosh',0,e.position);
-            vfx.spawnParticles(e.position, 0x38bdf8, 6, 3.5);
+            vfx.spawnParticles(e.position, ULTIMATES[e.ultimateId].color, 6, 3.5);
           }
         } else if (e.state === 'lunge') {
           e.stateTimer -= dt;
@@ -1268,7 +1315,7 @@ export class EnemyManager {
               e.attackCooldown = 3.1;
               for (const angle of [-0.22, 0, 0.22]) {
                 const direction = toPlayer.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-                vfx.spawnEnemyOrb(e.position, direction, 0x38bdf8, 140, checkOrbHitPlayer);
+                vfx.spawnEnemyOrb(e.position, direction, ULTIMATES[e.ultimateId].color, 140, checkOrbHitPlayer);
               }
             }
           } else if (dist <= 3.0 && e.attackCooldown <= 0) {
@@ -1328,11 +1375,11 @@ export class EnemyManager {
         e.hpBarEl.style.top = `${sy}px`;
         e.hpFillEl.style.width = `${Math.max(0, (e.hp / e.maxHp) * 100)}%`;
 
-        if (e.aura === 'hydro') {
+        if (e.aura !== 'none') {
           e.auraBadgeEl.style.display = 'block';
           e.auraBadgeEl.style.left = `${sx}px`;
           e.auraBadgeEl.style.top = `${sy - 6}px`;
-          e.auraBadgeEl.textContent = '💧';
+          e.auraBadgeEl.textContent = e.aura === 'pyro' ? '🔥' : '💧';
         } else {
           e.auraBadgeEl.style.display = 'none';
         }

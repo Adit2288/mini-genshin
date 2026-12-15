@@ -1,6 +1,6 @@
 # Cronic 3.0
 
-Pick Enkanomiya, Windhaven, Sakura Isle or Wisteria Peak. Play as Vita or Elowen. Four bosses rotate across waves.
+Pick Enkanomiya, Windhaven, Sakura Isle, Wisteria Peak or Infernal Abyss. Play as Vita or Elowen. Four bosses rotate across waves.
 
 ## Run on Windows
 
@@ -86,6 +86,7 @@ Choose a map on the start screen. To go back there from the game, press Esc and 
 | Windhaven | `windhaven` | Lake, city gates, markets, windmills and cathedral |
 | Sakura Isle | `island` | Cherry trees, stone bridge, ruined courtyard |
 | Wisteria Peak | `wisteria` | Mountain sanctuary: flower tunnel, red bridge, stairs, summit courtyard and pagoda |
+| Infernal Abyss | `inferno` | Hell: lava river, bone bridge, fire geysers and a skull throne below a volcano (`Ember Night` / `Blood Eclipse`) |
 
 Try `?map=enkanomiya`, `?map=windhaven&quality=low`, or `?map=wisteria&villain=ember` after the local URL to start directly.
 
@@ -98,6 +99,16 @@ Press T to switch between Evernight and Whitenight. The light stays in the selec
 ### Explore Windhaven
 
 Head north from spawn to Dawn Bridge. The first patrol guards the crossing. Follow the blue-edged avenue through Sun Gate to the fountain and market, then climb the first stairs to fight the boss in High Court. The second climb leads to Star Cathedral. Buildings are exterior scenery. The south trail leads to Sunring Ruins.
+
+### Explore Infernal Abyss
+
+Go through the Gate of the Damned and cross the bone bridge over the River of Fire. Fight through the Field of Chains, then climb the Stairs of Ash between two lava falls to the Throne of Embers. Vharok waits there as the first boss.
+
+- **Lava** burns a tenth of your full health at each touch and throws you back to the bank. You cannot swim in it. Magma Slimes can cross it.
+- **Fire geysers** glow on the ground before they erupt. Step out of the circle, or lure enemies in: the fire hurts them too. The minimap shows where they are.
+- **T** switches between Ember Night and Blood Eclipse.
+
+The scenery is in `src/inferno.ts`, the lava in `src/lava.ts`, and the geysers' timing and damage in `GEYSER` in `src/geysers.ts`. The cost of touching lava is `LAVA` in `src/player.ts`.
 
 `src/terrain.ts` defines the ground and water for each map. `src/world.ts` builds shared scenery, `src/wisteria.ts` builds the sanctuary and `src/windhaven.ts` builds the city. Map images live in `public/maps/`.
 
@@ -112,11 +123,13 @@ Each wave brings a different boss, in this order, then repeats:
 | 3 | Skaldrith, the Rime Reaver | `rime` | Fan of five ice crescents. Stand between the lanes. |
 | 4 | Nyxaroth, the Hollow Seer | `void` | Vanishes, reappears behind you, then sweeps. |
 
+In Infernal Abyss, Vharok comes first.
+
 To start with a particular villain, add it to the address: http://localhost:5173/?villain=ember
 
 To look at them up close while `npm run dev` is running, open http://localhost:5173/villains.html
 
-Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; the Gate Warden's armour and the Hydro Slime are in `src/minions.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
+Names, health, speed, colours, armour and weapons are in `src/villains.ts`; the shape-building tools are in `src/armor.ts`; the armour of both Wardens and the two slimes are in `src/minions.ts`; attack timing and damage are in `eliteMoves` in `src/enemies.ts`.
 
 ## Ultimates
 
@@ -132,8 +145,14 @@ Every character has one.
 | Nyxaroth | The Eye Devours | An eye pulls you in, then collapses. Run away from it. |
 | Gate Warden | Earthsplitter | A line of stone spikes. Step sideways. |
 | Hydro Slime | Tidal Bloom | Swells, then bursts into eight water orbs. Back away. |
+| Infernal Warden | Hellsplitter | A line of burning spikes. Step sideways. |
+| Magma Slime | Magma Burst | Swells, then bursts into eight lava orbs. Back away. |
+
+A short scene opens each hero's ultimate, and the fight stands still meanwhile. Press **X** again to skip it, or turn off **Ultimate scenes** in the pause menu. Camera, timing and words are in `ULTIMATE_SCENES` in `src/ultimateScene.ts`; the line is a part of the hero's recording in `public/voice/`.
 
 Villains cast theirs shortly after awakening at half health, then about every 16 seconds. They take reduced damage while casting (except from your ultimate) and are exhausted afterwards, which is the time to strike. Wardens and slimes cast once, at half health.
+
+Each villain has two lines, spoken in turn. The words are in `VILLAIN_LINES` in `src/villainVoice.ts`. `scripts/build_villain_voices.py` makes `public/voice/villains.mp3` from the plain recording beside it; change the effects there and run it again.
 
 Names, warning times and damage are at the top of `src/ultimates.ts`. Vita's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, Elowen's are in `src/heroes.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
 
@@ -149,7 +168,7 @@ Names, warning times and damage are at the top of `src/ultimates.ts`. Vita's tim
 - Buffered combo inputs and short buffered ability/dodge inputs; cancelled attacks cannot leave pending hits.
 - Player hurt interrupts attacks, heavy hits stagger, defeat has a visible transition and delayed respawn.
 - Enemy recoil, poise on the boss, smooth knockback, death transitions, obstacle/body separation and height-aware hit checks.
-- Mouse look, camera-relative movement and aiming work across all four maps.
+- Mouse look, camera-relative movement and aiming work across all five maps.
 
 ## Validation
 

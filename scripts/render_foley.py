@@ -185,6 +185,159 @@ emit('wind', 12.5, lambda t: wind(t,False),loop=True)
 emit('cave', 13.5, lambda t: wind(t,True),loop=True)
 emit('river', 10.5, stream,loop=True)
 
+# Ultimates and the Infernal Abyss. New cues go last, so that the ones above keep their sound.
+def curve(t, *points):
+    return np.interp(t, [p[0] for p in points], [p[1] for p in points])
+
+
+def glide(t, freq, vibrato=0):
+    """A tone that follows a changing frequency."""
+    return np.sin(2*np.pi*np.cumsum(freq*(1+vibrato*np.sin(2*np.pi*5.3*t)))/rate)
+
+
+def flutter(t, rate_hz, depth):
+    k = np.arange(0, t[-1]+2/rate_hz, 1/rate_hz)
+    return np.interp(t, k, u(1-depth, 1, len(k)))
+
+
+def roar(t, dark=1):
+    """The body of a large fire."""
+    return (noise(len(t), 42, 170)*.9*flutter(t, 11, .5) + noise(len(t), 160, 720*dark)*.75*flutter(t, 19, .7)
+            + noise(len(t), 700, 3600*dark)*.26*flutter(t, 31, .9))
+
+
+def embers(t, count, span):
+    return grit(t, count, 0, span, .8)
+
+
+def glop(t, count, span, low=52, high=190):
+    """Thick bubbles: each swells slowly and bursts."""
+    y = np.zeros_like(t)
+    for _ in range(count):
+        f, life, level = np.exp(u(np.log(low), np.log(high))), u(.05, .16), u(.25, 1)**2
+        grain(y, u(0, span), life*5, lambda q: level*env(q, 0, life, .012)*np.sin(2*np.pi*f*q*(1+.9*q/life/5)))
+        grain(y, u(0, span), .03, lambda q: .3*level*env(q, 0, .006)*rng.normal(size=len(q)))
+    return y
+
+
+def chimes(t, notes, gap, decay=.7, at=0):
+    return sum(env(t, at+i*gap, decay, .004)*(np.sin(2*np.pi*f*t)+.35*np.sin(2*np.pi*f*2.76*t)*env(t, at+i*gap, decay*.3))
+               for i, f in enumerate(notes))
+
+
+def thunder(t):
+    tail = noise(len(t), 34, 190)*env(t, .06, .62, .05)*flutter(t, 13, .75)
+    crack = sum(env(t, at, .03)*u(.5, 1) for at in [0, .021, .05, .085, .16])*noise(len(t), 500, 9000)
+    return 1.1*tail + .8*crack + 1.1*thump(t, 46, .012, 3) + .4*grit(t, 190, 0, .7)
+
+
+def surge(t):
+    # Electricity climbs a wire: a buzzing tone, sparks that come faster, then silence for the strike.
+    rise = curve(t, (0, .06), (.95, 1), (1.12, .9), (1.2, 0))
+    f = curve(t, (0, 88), (1.2, 310))
+    buzz = np.tanh(3*glide(t, f, .01))*.34 + np.tanh(3*glide(t, f*1.507))*.2
+    sparks = grit(t, 260, .1, 1)*1.1
+    return rise*(buzz*flutter(t, 40, .8) + sparks + .5*noise(len(t), 900, 6000)*t/1.2 + .4*glide(t, f*6)*t/1.2)
+
+
+def grove(t):
+    wind_ = noise(len(t), 420, 4200)*curve(t, (0, 0), (.7, .5), (1.4, .3), (2.3, 0))*flutter(t, 9, .6)
+    leaves = grit(t, 420, .05, 1.6, .7)*.5
+    pad = sum(glide(t, np.full_like(t, f), .004) for f in [196, 293.7, 392])*.2*curve(t, (0, 0), (1.2, 1), (2.3, 0))
+    return wind_*.55 + leaves + pad + .42*chimes(t, [587, 740, 880, 1175, 1480, 1760], .16, .55, .12)
+
+
+def worldtree(t):
+    creak = sum(resonances(t, u(120, 330), .05, .03+i*.034)*u(.3, 1) for i in range(13))
+    rustle = noise(len(t), 700, 6200)*env(t, .12, .42, .12)*flutter(t, 23, .8)
+    return (1.1*thump(t, 50, 0, 3) + .42*creak + .55*rustle + .5*chimes(t, [294, 440, 587, 880, 1175], .055, .8, .1)
+            + .6*noise(len(t), 40, 150)*env(t, .03, .4, .03))
+
+
+def ignite(t):
+    body = curve(t, (0, 0), (.1, 1), (.4, .7), (t[-1], 0))
+    return roar(t)*body + .5*thump(t, 58, 0, 2) + .6*embers(t, 130, t[-1]*.8)*body
+
+
+def geyser(t):
+    body = curve(t, (0, .3), (.06, 1), (.8, .75), (1.5, 0))
+    return roar(t, 1.5)*body + .9*thump(t, 49, 0, 2.6) + .5*glop(t, 22, .9) + .55*noise(len(t), 1500, 7000)*body*.5
+
+
+def hiss(t):
+    swell = curve(t, (0, 0), (1.35, 1), (1.6, .2))**1.6
+    return swell*(noise(len(t), 1800, 7600)*.5*flutter(t, 26, .6) + noise(len(t), 50, 180)*.9) + .5*glop(t, 26, 1.4)*swell
+
+
+def sizzle(t):
+    return (noise(len(t), 2200, 9500)*env(t, 0, .22, .004)*flutter(t, 55, .9) + .5*noise(len(t), 160, 800)*env(t, 0, .12, .01)
+            + .7*grit(t, 190, 0, .6) + .45*thump(t, 84))
+
+
+def meteor(t):
+    return impact(t, True) + thump(t, 41, 0, 4) + .8*roar(t)*env(t, .03, .55, .03) + .6*embers(t, 260, 1.5) + .4*grit(t, 130, .2, 1, .5)
+
+
+def freeze(t):
+    grow = curve(t, (0, .1), (1.9, 1), (2.2, 0))
+    ticks = sum(resonances(t, u(1700, 4300), .035, at)*u(.2, 1) for at in np.sort(2.1*np.sqrt(u(0, 1, 46))))
+    return grow*(.6*ticks + .4*noise(len(t), 2600, 9000)*flutter(t, 15, .8) + .35*glide(t, curve(t, (0, 410), (2.2, 830)), .006)
+                 + .5*noise(len(t), 60, 240))
+
+
+def shatter(t):
+    shards = sum(resonances(t, u(1500, 5200), u(.04, .15), .9*u(0, 1)**2.2)*u(.2, 1) for _ in range(44))
+    return .5*shards + impact(t, True)*.75 + .7*noise(len(t), 1800, 10000)*env(t, 0, .07)
+
+
+def maw(t):
+    # A breath drawn in: everything swells towards the end.
+    pull = curve(t, (0, .05), (2.45, 1), (2.6, 0))**1.5
+    low = glide(t, curve(t, (0, 92), (2.6, 39)), .02) + .6*glide(t, curve(t, (0, 97), (2.6, 37)))
+    voices = sum(glide(t, curve(t, (0, f), (2.6, f*.71)), .02) for f in [311, 330, 466])*.16
+    return pull*(.75*low + voices + .5*noise(len(t), 200, 1500)*flutter(t, 8, .8))
+
+
+def implode(t):
+    return (glide(t, 30 + 190*np.exp(-t/.11))*env(t, 0, .5, .003)*1.5 + impact(t, True)*.6
+            + .5*noise(len(t), 130, 900)*env(t, .05, .4, .05)*flutter(t, 14, .8))
+
+
+def abyss(t):
+    """The air of hell: a deep breath, far-off fire, chains now and then."""
+    n = np.arange(len(t))/rate
+    y = (noise(len(t), 34, 110)*.95*flutter(t, .7, .55) + noise(len(t), 130, 520)*.42*flutter(t, 1.3, .8)
+         + noise(len(t), 600, 2300)*.07*flutter(t, 3, .9))
+    y += .2*(np.sin(2*np.pi*55*n) + .7*np.sin(2*np.pi*58.2*n))*flutter(t, .5, .8)
+    y += .42*embers(t, 420, t[-1])
+    for _ in range(5):
+        at = u(.6, t[-1]-1.6)
+        for i in range(5):
+            grain(y, at+i*u(.05, .13), .5, lambda q: .2*u(.3, 1)*resonances(q, u(700, 1500), .09))
+    return y
+
+
+def lava(t):
+    return (noise(len(t), 38, 150)*.8*flutter(t, 2.4, .6) + noise(len(t), 150, 480)*.28*flutter(t, 6, .8)
+            + 1.9*glop(t, 150, t[-1]-.9) + .4*embers(t, 520, t[-1]))
+
+
+emit('thunder', 2.3, thunder, 2)
+emit('surge', 1.25, surge)
+emit('grove', 2.3, grove)
+emit('worldtree', 2.3, worldtree)
+emit('ignite', 1.4, ignite, 2)
+emit('geyser', 1.55, geyser, 2)
+emit('hiss', 1.62, hiss)
+emit('sizzle', .9, sizzle, 2)
+emit('meteor', 2.4, meteor)
+emit('freeze', 2.2, freeze)
+emit('shatter', 1.6, shatter, 2)
+emit('maw', 2.6, maw)
+emit('implode', 1.8, implode)
+emit('abyss', 12.5, abyss, loop=True)
+emit('lava', 10.5, lava, loop=True)
+
 Path('public/audio').mkdir(exist_ok=True)
 subprocess.run(['ffmpeg','-v','error','-y','-f','f32le','-ar',str(rate),'-ac','1','-i','-',
                 '-codec:a','libmp3lame','-b:a','112k','public/audio/foley.mp3'],

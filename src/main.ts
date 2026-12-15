@@ -6,19 +6,22 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { loadAllGameAssets, loadVrmFromFile } from './assets';
-import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, ISLAND_RADIUS, WATER_LEVEL, MapId, MAPS, setActiveMap } from './world';
+import { buildWorld, getGroundHeight, getRiverCenterZ, getRiverHalfWidth, districtName, INFERNO, lavaShore, ISLAND_RADIUS, WATER_LEVEL, MapId, MAPS, setActiveMap } from './world';
 import { PlayerController } from './player';
 import { EnemyManager } from './enemies';
 import { VfxSystem } from './vfx';
 import { sound } from './audio';
 import { VILLAIN_ORDER } from './villains';
 import { ULTIMATE_GAIN } from './combat';
+import { GEYSER } from './geysers';
 import { ULTIMATES, warmUltimates } from './ultimates';
 import { HeroId, HEROES } from './heroes';
 import { loadElfTextures } from './elf';
 import { archeryWarmUp } from './archery';
 import type { ProjectileHit } from './archery';
 import { HeroIntro } from './intro';
+import { UltimateScene } from './ultimateScene';
+import { VillainVoice } from './villainVoice';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
@@ -195,9 +198,11 @@ async function initGame(): Promise<void> {
   // Counts as the click that lets the browser play sound.
   sound.unlock(mapId);
   const voice = sound.loadVoice(`./voice/${heroId}.mp3`);
+  const villainVoice = new VillainVoice(sound.loadVoice('./voice/villains.mp3'));
   setActiveMap(mapId);
   const city = mapId === 'windhaven';
   const enka = mapId === 'enkanomiya';
+  const hell = mapId === 'inferno';
   const assets = await loading;
   const recording = await voice;
   assets.hero = heroId;
@@ -208,6 +213,7 @@ async function initGame(): Promise<void> {
   const world = buildWorld(scene, assets.worldPack, lowQuality);
   const groundActors = contactShadows(scene);
   const vfx = new VfxSystem(scene, worldUiLayer, world.water.ripple);
+  if (hell) vfx.splashColor = 0xff8a2a;
   const player = new PlayerController(scene, assets);
 
   let enteredCombat = !enka;
@@ -234,7 +240,8 @@ async function initGame(): Promise<void> {
     () => {
       shakeIntensity = Math.max(shakeIntensity, 0.22);
     },
-    firstVillain
+    // The Ember Tyrant rules the abyss.
+    firstVillain ?? (hell ? 'ember' : undefined)
   );
 
   const showUltimateCard = (name: string, hint: string, color: number): void => {
@@ -247,15 +254,42 @@ async function initGame(): Promise<void> {
     // The hero's has no advice to read, and should clear the view before the sword lands.
     ultimateCardTimer = hint ? 2.6 : 1.3;
   };
-  enemyMgr.onUltimate = (id) => showUltimateCard(ULTIMATES[id].name, ULTIMATES[id].hint, ULTIMATES[id].color);
+  enemyMgr.onUltimate = (id) => {
+    showUltimateCard(ULTIMATES[id].name, ULTIMATES[id].hint, ULTIMATES[id].color);
+    villainVoice.speak(id, ULTIMATES[id].color);
+  };
   enemyMgr.onShake = (strength) => { shakeIntensity = Math.max(shakeIntensity, strength); };
 
   const castUltimate = (): void => {
     const target = enemyMgr.getEnemyById(lockedEnemyId)?.position ?? enemyMgr.findNextLockTarget(player.position, null)?.position;
-    if (player.triggerUltimate(vfx, target)) showUltimateCard(player.hero.ultimate.name, '', player.hero.ultimate.color);
+    player.triggerUltimate(vfx, target);
+  };
+  /** The opening of the hero's ultimate, while it plays. */
+  let opening: { scene: UltimateScene; cast: () => void } | null = null;
+  let scenesOn = true;
+  try { scenesOn = localStorage.getItem('cronic.scenes') !== 'off'; } catch { /* Private browsing. */ }
+  player.openUltimate = (cast) => {
+    if (!scenesOn || !assets.heroVrm) {
+      cast();
+      showUltimateCard(player.hero.ultimate.name, '', player.hero.ultimate.color);
+      return;
+    }
+    ultimateCardEl.classList.remove('show');
+    villainVoice.stop();
+    // Nobody may stand between the camera and the hero.
+    for (const enemy of enemyMgr.enemies) enemy.group.visible = false;
+    opening = { cast, scene: new UltimateScene(scene, player, recording, openWay, (strength) => { shakeIntensity = Math.max(shakeIntensity, strength); }) };
+  };
+  const closeOpening = (): void => {
+    if (!opening) return;
+    const { scene: played, cast } = opening;
+    opening = null;
+    played.end();
+    for (const enemy of enemyMgr.enemies) enemy.group.visible = true;
+    cast();
   };
 
-  const endWarmUp = warmUltimates(scene, player.position);
+  const endWarmUp = warmUltimates(scene, player.position, player.hero.ranged ? null : assets.katanaTemplate);
   const warmArrows = player.hero.ranged ? archeryWarmUp(scene, player.position) : [];
   let warmUpFrames = 3;
 
@@ -275,16 +309,32 @@ async function initGame(): Promise<void> {
   };
   player.onArrow = onShurikenHit;
 
-  let camYaw = city || enka ? 0 : 0.12;
-  let camPitch = city ? 0.105 : enka ? -0.055 : 0.26;
-  let camDist = enka ? 7.2 : 6.2;
+  let camYaw = city || enka || hell ? 0 : 0.12;
+  let camPitch = city ? 0.105 : enka ? -0.055 : hell ? -0.03 : 0.26;
+  let camDist = enka || hell ? 7.2 : 6.2;
   camera.position.copy(player.position).add(new THREE.Vector3(
     Math.sin(camYaw) * Math.cos(camPitch) * camDist,
     1.42 + Math.sin(camPitch) * camDist,
     Math.cos(camYaw) * Math.cos(camPitch) * camDist
   ));
   const cameraWalls = world.obstacles.filter(o => o.blocksCamera || (enka && o.radius >= 0.65));
+  /** How much of the way from a point is free of walls, from 0 to 1. */
+  const openWay = (from: THREE.Vector3, vx: number, vz: number): number => {
+    const lengthSq = vx*vx + vz*vz;
+    let fraction = 1;
+    if (lengthSq > 0.01) for (const wall of cameraWalls) {
+      const dx = wall.x - from.x, dz = wall.z - from.z;
+      const r = wall.radius + 0.28;
+      if (Math.abs(dx) > Math.abs(vx)+r || Math.abs(dz) > Math.abs(vz)+r) continue;
+      const dot = vx*dx + vz*dz;
+      if (dot <= 0) continue;
+      const discriminant = dot*dot - lengthSq*(dx*dx + dz*dz - r*r);
+      if (discriminant > 0) fraction = Math.min(fraction, (dot-Math.sqrt(discriminant))/lengthSq);
+    }
+    return fraction;
+  };
   let orbitFraction = 1;
+  let ridgeLift = 0;
   const district = document.getElementById('district')!;
   const lake = new Path2D();
   for (const side of [1,-1]) {
@@ -345,6 +395,7 @@ async function initGame(): Promise<void> {
   let pausedAt = 0;
   function pause(): void {
     if (paused || intro) return;
+    closeOpening();
     paused = true;
     sound.setPaused(true);
     pausedAt = performance.now();
@@ -374,6 +425,14 @@ async function initGame(): Promise<void> {
     resume();
   });
   pauseSoundEl.addEventListener('click', toggleMute);
+  const pauseScenesEl = document.getElementById('pause-scenes')!;
+  const showScenes = (): void => { pauseScenesEl.textContent = `Ultimate scenes: ${scenesOn ? 'on' : 'off'}`; };
+  showScenes();
+  pauseScenesEl.addEventListener('click', () => {
+    scenesOn = !scenesOn;
+    try { localStorage.setItem('cronic.scenes', scenesOn ? 'on' : 'off'); } catch { /* Private browsing. */ }
+    showScenes();
+  });
 
   sound.bindMixer();
   syncSoundLabel();
@@ -402,6 +461,11 @@ async function initGame(): Promise<void> {
     if (intro && code !== 'KeyM') {
       // Not for volume, screenshots and the like.
       if (/^(Key|Digit|Arrow|Space|Enter|Escape|Tab|Shift)/.test(code) && !e.ctrlKey && !e.altKey && !e.metaKey) intro.skip();
+      return;
+    }
+    if (opening && code !== 'KeyM') {
+      // Only these, because players keep attacking while the scene starts.
+      if (code === 'KeyX' || code === 'Enter' || code === 'Escape') opening.scene.skip();
       return;
     }
     if (code === 'Escape') {
@@ -516,6 +580,7 @@ async function initGame(): Promise<void> {
       if (e.button === 0 && !captured() && !fallback) void capture();
       return;
     }
+    if (opening) return;
     if (e.button === 1) {
       manualTurn = 0;
       lockedEnemyId = lockedEnemyId === null
@@ -624,16 +689,16 @@ async function initGame(): Promise<void> {
 
     minimapCtx.beginPath();
     minimapCtx.arc(islandCx, islandCy, ISLAND_RADIUS * scale, 0, Math.PI * 2);
-    minimapCtx.fillStyle = enka ? 'rgba(46, 68, 108, 0.52)' : 'rgba(74, 150, 72, 0.38)';
+    minimapCtx.fillStyle = hell ? 'rgba(62, 34, 36, 0.66)' : enka ? 'rgba(46, 68, 108, 0.52)' : 'rgba(74, 150, 72, 0.38)';
     minimapCtx.fill();
-    minimapCtx.strokeStyle = enka ? 'rgba(103, 232, 249, 0.65)' : 'rgba(134, 239, 172, 0.55)';
+    minimapCtx.strokeStyle = hell ? 'rgba(255, 122, 60, 0.6)' : enka ? 'rgba(103, 232, 249, 0.65)' : 'rgba(134, 239, 172, 0.55)';
     minimapCtx.lineWidth = 1.5;
     minimapCtx.stroke();
 
     minimapCtx.clip();
     minimapCtx.translate(islandCx, islandCy);
     minimapCtx.scale(scale,scale);
-    minimapCtx.fillStyle = enka ? '#1d4ed8' : '#358fae';
+    minimapCtx.fillStyle = hell ? '#ff5a1a' : enka ? '#1d4ed8' : '#358fae';
     minimapCtx.fill(lake);
     if (city) {
       minimapCtx.fillStyle = 'rgba(217,178,121,0.6)';
@@ -674,6 +739,31 @@ async function initGame(): Promise<void> {
       minimapCtx.arc(0, -62, 11, 0, Math.PI * 2);
       minimapCtx.fillStyle = '#facc15';
       minimapCtx.fill();
+    } else if (hell) {
+      for (const p of INFERNO.pools) {
+        minimapCtx.beginPath();
+        minimapCtx.arc(p.x, p.z, p.r, 0, Math.PI * 2);
+        minimapCtx.fill();
+      }
+      minimapCtx.fillStyle = 'rgba(214, 190, 170, 0.5)';
+      minimapCtx.fillRect(-3, -42, 6, 70);
+      minimapCtx.beginPath();
+      minimapCtx.arc(0, INFERNO.fieldZ, INFERNO.fieldRadius - 3, 0, Math.PI * 2);
+      minimapCtx.fill();
+      minimapCtx.beginPath();
+      minimapCtx.arc(0, INFERNO.throneZ, INFERNO.throneRadius, 0, Math.PI * 2);
+      minimapCtx.fill();
+      minimapCtx.strokeStyle = '#ff7a3c';
+      minimapCtx.lineWidth = 1.6;
+      minimapCtx.stroke();
+      // The next vents to erupt
+      minimapCtx.fillStyle = '#ffb054';
+      for (const v of world.geysers!.vents) {
+        if (v.clock < GEYSER.period - GEYSER.burn - GEYSER.warning) continue;
+        minimapCtx.beginPath();
+        minimapCtx.arc(v.at.x, v.at.z, GEYSER.radius, 0, Math.PI * 2);
+        minimapCtx.fill();
+      }
     } else {
       minimapCtx.fillStyle = '#ead3a8';
       minimapCtx.fillRect(-2.35, getRiverCenterZ(0)-getRiverHalfWidth(0)-1.8, 4.7, 2*(getRiverHalfWidth(0)+1.8));
@@ -751,7 +841,9 @@ async function initGame(): Promise<void> {
     }
 
     const phase = world.getTimePhaseLabel();
-    const phaseText = enka
+    const phaseText = hell
+      ? phase === 'Day' ? '🌑 Blood Eclipse' : '🔥 Ember Night'
+      : enka
       ? phase === 'Day'
         ? '☀️ Whitenight'
         : phase === 'Afternoon'
@@ -844,7 +936,8 @@ async function initGame(): Promise<void> {
       if (comboTimer <= 0) comboHits = 0;
     }
 
-    const shoreline = Math.abs(player.position.z - getRiverCenterZ(player.position.x)) - getRiverHalfWidth(player.position.x);
+    const shoreline = Math.min(lavaShore(player.position.x, player.position.z),
+      Math.abs(player.position.z - getRiverCenterZ(player.position.x)) - getRiverHalfWidth(player.position.x));
     sound.listen(player.position, camYaw, Math.max(0, shoreline) + Math.max(0, player.position.y - 1), player.gliding);
     world.update(dt, elapsed);
 
@@ -852,6 +945,7 @@ async function initGame(): Promise<void> {
     // Let the player look around before the first patrol advances.
     if (!enteredCombat && (moveInput.lengthSq() || player.combatActive)) enteredCombat = true;
     intro?.perform(dt);
+    if (opening?.scene.perform(dt)) closeOpening();
     const hitEvent = player.update(dt, moveInput, world.obstacles, vfx);
     world.water.wake(player.position, player.facingYaw, player.waterState === 'swim' ? player.speed : 0, dt);
     if (hitEvent) {
@@ -877,7 +971,7 @@ async function initGame(): Promise<void> {
     }
 
     // Dim the world and step back, so that ultimates and their warnings read clearly.
-    const casting = player.isCastingUltimate || enemyMgr.villainCasting || (intro?.dark ?? false);
+    const casting = player.isCastingUltimate || enemyMgr.villainCasting || opening !== null || (intro?.dark ?? false);
     ultimateMood = THREE.MathUtils.damp(ultimateMood, casting ? 1 : 0, casting ? 4 : 2.5, dt);
     renderer.toneMappingExposure = EXPOSURE * (1 - 0.42 * ultimateMood);
     const viewPitch = Math.max(camPitch, THREE.MathUtils.lerp(camPitch, enka ? 0.16 : 0.4, ultimateMood));
@@ -904,23 +998,22 @@ async function initGame(): Promise<void> {
 
     camera.position.copy(desiredCamPos);
     // Shorten the orbit at a facade before it can hide the hero.
-    const vx = camera.position.x - targetLookAt.x, vz = camera.position.z - targetLookAt.z;
-    const lengthSq = vx*vx + vz*vz;
-    let fraction = 1;
-    if (lengthSq > 0.01) for (const wall of cameraWalls) {
-      const dx = wall.x - targetLookAt.x, dz = wall.z - targetLookAt.z;
-      const r = wall.radius + 0.28;
-      if (Math.abs(dx) > Math.abs(vx)+r || Math.abs(dz) > Math.abs(vz)+r) continue;
-      const dot = vx*dx + vz*dz;
-      if (dot <= 0) continue;
-      const discriminant = dot*dot - lengthSq*(dx*dx + dz*dz - r*r);
-      if (discriminant > 0) fraction = Math.min(fraction, (dot-Math.sqrt(discriminant))/lengthSq);
-    }
+    const fraction = openWay(targetLookAt, camera.position.x - targetLookAt.x, camera.position.z - targetLookAt.z);
     // Move in immediately when a wall intervenes, then ease back out.
     orbitFraction = Math.min(fraction, THREE.MathUtils.damp(orbitFraction, 1, 11, dt));
     if (orbitFraction < 1) camera.position.lerp(targetLookAt, 1-Math.max(0.05, orbitFraction));
     const eye = camera.position;
     eye.y = Math.max(eye.y, getGroundHeight(eye.x, eye.z)+0.48, WATER_LEVEL + .32);
+    if (hell) {
+      // Look over the jagged ridges instead of into them.
+      let over = eye.y;
+      for (let f = 0.2; f < 1; f += 0.1) {
+        const ground = getGroundHeight(THREE.MathUtils.lerp(targetLookAt.x, eye.x, f), THREE.MathUtils.lerp(targetLookAt.z, eye.z, f)) + 0.3;
+        over = Math.max(over, targetLookAt.y + (ground - targetLookAt.y) / f);
+      }
+      ridgeLift = Math.max(Math.min(over - eye.y, 7), THREE.MathUtils.damp(ridgeLift, 0, 4, dt));
+      eye.y += ridgeLift;
+    }
     const viewDistance = Math.max(0.01, Math.hypot(eye.x-targetLookAt.x, eye.z-targetLookAt.z));
     targetLookAt.y += (Math.tan(orbitPitch) - Math.tan(viewPitch)) * viewDistance;
     camera.lookAt(targetLookAt);
@@ -929,10 +1022,18 @@ async function initGame(): Promise<void> {
       else if (shakeIntensity > 0) camera.position.y += (Math.random() - 0.5) * shakeIntensity * 0.5;
     }
 
-    enemyMgr.update(enteredCombat && !intro ? dt : 0, player, camera, vfx);
+    if (opening) {
+      opening.scene.film(camera);
+      if (shakeIntensity > 0) camera.position.y += (Math.random() - 0.5) * shakeIntensity * 0.3;
+    }
+
+    // The fight stands still while an ultimate opens.
+    if (!opening) enemyMgr.update(enteredCombat && !intro ? dt : 0, player, camera, vfx);
+    if (enteredCombat && !intro && !opening) world.geysers?.update(dt, player, enemyMgr.enemies, vfx, (enemy, from) => enemyMgr.scorch(enemy, from, GEYSER.enemyDamage, vfx));
     enemyMgr.resolveCollisions(player, world.obstacles);
     groundActors(player.position, enemyMgr.enemies);
-    vfx.update(dt, camera);
+    villainVoice.update(dt, enemyMgr.villainCasting);
+    if (!opening) vfx.update(dt, camera);
     updateHud();
 
     if (composer) composer.render(); else renderer.render(scene, camera);
