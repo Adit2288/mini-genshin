@@ -3,7 +3,10 @@ import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { buildCharacterClips, LOOPING_MOTIONS, MotionKey } from './characterMotions';
 import { Heavenfall, HERO_ULTIMATE } from './ultimates';
-import { HeroId, HEROES } from './heroes';
+import { CHARGED, HeroId, HEROES, STONESKIN } from './heroes';
+import { dressHeavy, HeavyId, heavyWeapon } from './heavyHeroes';
+import { buildHeavyClips, HeavyMotion } from './heavyMotions';
+import { Mountainbreaker, Skyforge, StoneGuard, Stormheart, TempestCall, ThrownWeapon, ThunderLanding, Upheaval } from './heavy';
 import { Bow, dressElf, ElfCostume } from './elf';
 import { ArrowFlight, ArrowRain, ArrowTraits, Grove, Worldtree } from './archery';
 import { BowMotion, buildBowClips, GRIP } from './bowMotions';
@@ -36,7 +39,7 @@ export interface ActiveHitEvent {
   root?: number;
 }
 
-type ClipKey = MotionKey | BowMotion | 'crouch' | 'poise' | 'greet' | 'vow';
+type ClipKey = MotionKey | BowMotion | HeavyMotion | 'crouch' | 'poise' | 'greet' | 'vow';
 
 /** What an entrance controls while it plays. */
 export interface StageDirections {
@@ -173,6 +176,15 @@ export class PlayerController {
   stage: StageDirections | null = null;
   private regrowth = 0;
 
+  // Hammer and axe only
+  private readonly heavy: boolean;
+  /** The hammer while it is out of his hand. */
+  private thrown: ThrownWeapon | null = null;
+  /** Seconds left of Stormheart and of Stoneskin. */
+  charged = 0;
+  stoneskin = 0;
+  private spinTick = 0;
+
   constructor(scene: THREE.Scene, assets: LoadedGameAssets) {
     this.heroId = assets.hero ?? 'vita';
     this.hero = HEROES[this.heroId];
@@ -181,6 +193,7 @@ export class PlayerController {
     this.maxCdBurstQ = this.hero.cooldowns.burstQ;
     this.maxCdShuriken = this.hero.cooldowns.shuriken;
     if (this.hero.ranged) this.bow = new Bow();
+    this.heavy = this.hero.arms === 'hammer' || this.hero.arms === 'axe';
     this.katanaTemplate = assets.katanaTemplate;
     this.shurikenTemplate = assets.shurikenTemplate;
 
@@ -191,6 +204,7 @@ export class PlayerController {
 
     if (assets.heroVrm) {
       if (this.hero.ranged) this.costume = dressElf(assets.heroVrm, assets.elfTextures ?? null);
+      else if (this.heavy) this.costume = dressHeavy(assets.heroVrm, this.heroId as HeavyId);
       this.setHeroVrm(assets.heroVrm);
     }
 
@@ -247,7 +261,7 @@ export class PlayerController {
     this.currentClipKey = null;
 
     {
-      const clips: Partial<Record<ClipKey, THREE.AnimationClip>> = { ...buildCharacterClips(vrm), ...(this.bow ? buildBowClips(vrm) : {}), ...buildIntroClips(vrm) };
+      const clips: Partial<Record<ClipKey, THREE.AnimationClip>> = { ...buildCharacterClips(vrm), ...(this.bow ? buildBowClips(vrm) : {}), ...(this.heavy ? buildHeavyClips(vrm) : {}), ...buildIntroClips(vrm) };
       (Object.keys(clips) as ClipKey[]).forEach((key) => {
         const action = this.mixer!.clipAction(clips[key]!);
         if (!LOOPING_MOTIONS.has(key as MotionKey)) {
@@ -362,6 +376,9 @@ export class PlayerController {
 
   private startAction(kind: AttackKind): void {
     const spec = this.hero.attacks[kind];
+    // He never fights empty-handed: the next move calls the hammer back.
+    this.recallWeapon();
+    this.spinTick = 0;
     this.actionKind = kind;
     this.actionTimer = 0;
     this.actionDuration = spec.duration;
@@ -389,7 +406,102 @@ export class PlayerController {
     return this.position.clone();
   }
 
+  private recallWeapon(): void {
+    this.thrown?.recall();
+    this.thrown = null;
+  }
+
+  /** The blow of a hammer or axe attack, at the moment of contact. */
+  private heavyBlow(vfx: VfxSystem, fwd: THREE.Vector3): ActiveHitEvent | null {
+    const kind = this.actionKind as AttackKind;
+    const spec = this.hero.attacks[kind];
+    const { arms, trail } = this.hero;
+    const hammer = arms === 'hammer';
+    const electric = hammer && (this.charged > 0 || kind === 'skillE');
+    const hit: ActiveHitEvent = {
+      kind, origin: this.position.clone(), forward: fwd, range: spec.range, arcCos: spec.arc,
+      damage: Math.round(spec.damage * (this.charged > 0 ? CHARGED.bonus : 1)), element: electric ? 'electro' : 'physical',
+    };
+    if (kind === 'combo1' || kind === 'combo2') {
+      vfx.spawnSlashArc(this.position, this.facingYaw, kind === 'combo1' ? 0.14 : -0.24, trail, spec.range + 0.2, 0.24, kind === 'combo2');
+      return hit;
+    }
+    // Where the head of the weapon meets the ground.
+    const at = this.position.clone().addScaledVector(fwd, 1.3);
+    at.y = getGroundHeight(at.x, at.z);
+    if (kind === 'combo3') {
+      vfx.spawnShockwaveRing(at, trail, 3, 0.35);
+      vfx.spawnParticles(at.clone().setY(at.y + 0.3), trail, 14, 6);
+      sound.playUltimateImpact(0.4);
+      if (!hammer) vfx.addEffect((scene) => new Upheaval(scene, at, 1.8, vfx, 0.3));
+      else if (this.charged > 0) vfx.addEffect((scene) => new ThunderLanding(scene, at, 2.5));
+      return hit;
+    }
+    if (kind === 'shuriken') {
+      const from = this.position.clone().addScaledVector(fwd, 0.7);
+      from.y += hammer ? 1.25 : 0.95;
+      const land = this.pendingShurikenCallback ?? this.onArrow;
+      sound.playHurl();
+      vfx.addEffect((scene) => {
+        const flight = new ThrownWeapon(scene, from, fwd.clone(), hit.damage, land, vfx, hammer ? () => this.position.clone().setY(this.position.y + 1.25) : null);
+        if (hammer) this.thrown = flight;
+        return flight;
+      });
+      return null;
+    }
+    if (kind === 'skillE') {
+      if (hammer) {
+        sound.playThunder(0.7);
+        sound.playUltimateImpact(0.6);
+        vfx.addEffect((scene) => new ThunderLanding(scene, at, spec.range));
+        vfx.spawnParticles(at.clone().setY(at.y + 0.3), trail, 20, 8);
+      } else {
+        sound.playSlash(0.7);
+        vfx.spawnSlashArc(this.position, this.facingYaw, 0.05, trail, spec.range + 0.2, 0.3);
+      }
+      return hit;
+    }
+    if (kind === 'burstQ') {
+      if (hammer) {
+        const center = this.position.clone();
+        sound.playBurst();
+        vfx.addEffect((scene) => new TempestCall(scene, center, spec.range, (wave) => {
+          this.delayedHits.push({ ...hit, origin: center.clone(), element: 'electro', light: wave > 0 });
+        }, vfx));
+        return null;
+      }
+      sound.playUltimateImpact(0.8);
+      sound.playElement('meteor', 0.6);
+      vfx.addEffect((scene) => new Upheaval(scene, this.position.clone(), spec.range, vfx));
+      return hit;
+    }
+    // The ultimate is not made stronger by Stormheart.
+    sound.playUltimateImpact(1);
+    if (hammer) sound.playThunder(1);
+    else sound.playElement('meteor', 0.8);
+    return { ...hit, origin: this.ultimateCenter.clone(), damage: spec.damage, element: hammer ? 'electro' : 'physical' };
+  }
+
+  private brace(vfx: VfxSystem): void {
+    const { trail } = this.hero;
+    this.iFrameTimer = Math.max(this.iFrameTimer, 0.6);
+    vfx.spawnShockwaveRing(this.position, trail, 4, 0.45);
+    vfx.spawnParticles(this.position.clone().setY(this.position.y + 1), trail, 18, 6);
+    if (this.hero.arms === 'hammer') {
+      this.charged = CHARGED.seconds;
+      this.heal(CHARGED.heal, vfx);
+      sound.playThunder(0.6);
+      vfx.addEffect((scene) => new Stormheart(scene, this.position, () => this.charged, () => this.bladeTip(), vfx));
+    } else {
+      this.stoneskin = STONESKIN.seconds;
+      this.heal(STONESKIN.heal, vfx);
+      sound.playElement('meteor', 0.5);
+      vfx.addEffect((scene) => new StoneGuard(scene, this.position, () => this.stoneskin));
+    }
+  }
+
   private createKatanaMesh(): THREE.Object3D {
+    if (this.heavy) return heavyWeapon(this.hero.arms as 'hammer' | 'axe');
     if (this.katanaTemplate) return this.katanaTemplate.clone();
     const mesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.02, 0.03, 1.1, 8),
@@ -540,7 +652,7 @@ export class PlayerController {
     this.cdSkillE = this.maxCdSkillE;
     this.pendingShurikenCallback = onHit;
     this.startAction('skillE');
-    if (this.bow) this.iFrameTimer = Math.max(this.iFrameTimer, 0.45);
+    if (this.bow || this.heavy) this.iFrameTimer = Math.max(this.iFrameTimer, 0.45);
     return true;
   }
 
@@ -549,6 +661,10 @@ export class PlayerController {
     this.cdStorm = this.hero.cooldowns.storm;
     if (this.bow) {
       this.blessGrove(vfx);
+      return true;
+    }
+    if (this.heavy) {
+      this.brace(vfx);
       return true;
     }
     this.iFrameTimer = Math.max(this.iFrameTimer, 1.2);
@@ -652,6 +768,9 @@ export class PlayerController {
     if (this.bow) {
       this.aim = null;
       vfx.addEffect((scene) => new Worldtree(scene, center, spec.range, spec.duration * spec.draw![1], spec.duration * spec.contact, () => this.muzzle(), vfx));
+    } else if (this.heavy) {
+      const Fall = this.hero.arms === 'hammer' ? Skyforge : Mountainbreaker;
+      vfx.addEffect((scene) => new Fall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, vfx, this.position.clone()));
     } else vfx.addEffect((scene) => new Heavenfall(scene, center, spec.range, spec.duration * spec.contact, this.facingYaw, this.katanaTemplate, vfx));
     sound.playUltimateCharge(1);
   }
@@ -680,7 +799,7 @@ export class PlayerController {
     }
     sound.playDash();
     this.playClip('dash', 0.04, (this.actions.dash?.getClip().duration ?? DASH_DURATION) / DASH_DURATION, true);
-    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), this.bow ? 0x9dffb4 : 0x67e8f9, 10, 4.5);
+    vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 0.9, 0)), this.hero.trail, 10, 4.5);
     return true;
   }
 
@@ -705,6 +824,7 @@ export class PlayerController {
   takeDamage(amount: number, vfx: VfxSystem, from?: THREE.Vector3, piercing = false): boolean {
     if (this.isDefeated) return false;
     if (this.iFrameTimer > 0 && !(piercing && this.iFrameTimer <= this.hurtGrace)) return false;
+    if (this.stoneskin > 0) amount = Math.round(amount * STONESKIN.taken);
     this.cancelAttack();
     this.bufferedCommand = null;
     this.dashTimer = 0;
@@ -726,7 +846,8 @@ export class PlayerController {
     sound.playHit(false);
     vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), `-${amount}`, 'player-hit');
     if (this.hp === 0) {
-      this.regrowth = 0;
+      this.regrowth = this.charged = this.stoneskin = 0;
+      this.recallWeapon();
       this.delayedHits = [];
       this.deathTimer = 2.5;
       this.hurtTimer = 0;
@@ -786,6 +907,7 @@ export class PlayerController {
     this.updateBow(dt);
     this.vrm.scene.position.y = stage.lift;
     if (stage.lift === 0) this.groundFeet();
+    this.costume?.express?.(stage.mouth, stage.shut);
     this.costume?.update(dt);
     const face = this.vrm.expressionManager;
     // Opening the mouth a little rounds it; wider sounds spread it.
@@ -858,6 +980,9 @@ export class PlayerController {
     this.iFrameTimer = Math.max(0, this.iFrameTimer - dt);
     this.hurtGrace = Math.max(0, this.hurtGrace - dt);
 
+    this.charged = Math.max(0, this.charged - dt);
+    this.stoneskin = Math.max(0, this.stoneskin - dt);
+    if (this.thrown?.done) this.thrown = null;
     if (this.regrowth > 0) {
       const step = Math.min(dt, this.regrowth);
       this.regrowth -= step;
@@ -963,14 +1088,15 @@ export class PlayerController {
     this.waterState = !touching ? 'dry' : depth > (previous === 'swim' ? 0.87 : 1.02) ? 'swim' : 'wade';
     const swimming = this.waterState === 'swim';
     if (swimming && previous !== 'swim') {
-      this.waterEntryLift = THREE.MathUtils.clamp(this.position.y - WATER_LEVEL + .88, 0, .95);
+      this.waterEntryLift = THREE.MathUtils.clamp(this.position.y - WATER_LEVEL + this.hero.floats, 0, .95);
       this.cancelAttack();
       this.dashTimer = 0;
       this.bufferedCommand = null;
       this.landingTimer = 0;
     }
-    this.weaponSocket.visible = this.bowSocket.visible = !swimming;
-    const groundY = swimming ? WATER_LEVEL - 0.88 + 0.035 * Math.sin(this.animTime * 4.5) : getGroundHeight(x, z);
+    this.weaponSocket.visible = !swimming && !this.thrown;
+    this.bowSocket.visible = !swimming;
+    const groundY = swimming ? WATER_LEVEL - this.hero.floats + 0.035 * Math.sin(this.animTime * 4.5) : getGroundHeight(x, z);
     if (swimming) {
       this.gliding = false;
       this.gliderMesh.visible = false;
@@ -1030,10 +1156,11 @@ export class PlayerController {
         if (tick !== undefined && progress >= tick) {
           this.ultimateTick++;
           if (this.bow) sound.playArrowHit();
+          else if (this.hero.arms === 'axe') sound.playUltimateImpact(0.3);
           else sound.playElectroCharged();
           emittedHit = {
             kind: 'ultimate', origin: this.ultimateCenter.clone(), forward: fwd, range: spec.range, arcCos: -1,
-            damage: HERO_ULTIMATE.tickDamage, element: this.bow ? 'nature' : 'electro', pinning: true,
+            damage: HERO_ULTIMATE.tickDamage, element: this.bow ? 'nature' : this.hero.arms === 'axe' ? 'physical' : 'electro', pinning: true,
           };
         }
         // Swing down so that the hero's own blade lands together with the falling one.
@@ -1049,6 +1176,19 @@ export class PlayerController {
       if (!this.hitTriggered && progress >= spec.contact && this.bow && this.actionKind !== 'ultimate') {
         this.hitTriggered = true;
         this.shoot(vfx);
+      }
+      if (spec.ticks && this.spinTick < spec.ticks.length && progress >= spec.ticks[this.spinTick]) {
+        this.spinTick++;
+        sound.playSlash(0.8);
+        vfx.spawnSlashArc(this.position, this.facingYaw + this.spinTick * 2, 0, this.hero.trail, spec.range + 0.2, 0.26);
+        emittedHit = {
+          kind: this.actionKind, origin: this.position.clone(), forward: fwd, range: spec.range, arcCos: -1,
+          damage: Math.round(spec.damage * 0.6), element: 'physical', light: true,
+        };
+      }
+      if (this.heavy && !this.hitTriggered && progress >= spec.contact) {
+        this.hitTriggered = true;
+        emittedHit = this.heavyBlow(vfx, fwd);
       }
       if (!this.hitTriggered && progress >= spec.contact) {
         this.hitTriggered = true;
@@ -1190,10 +1330,11 @@ export class PlayerController {
       if (action) this.onContact(before, action.time / action.getClip().duration, actual, vfx);
       // Float while the storm gathers, and come down with the blade.
       const spec = this.hero.attacks.ultimate;
-      const leaping = this.bow !== null && this.actionKind === 'skillE' && this.actionTimer < this.actionDuration * 0.55;
-      const floating = leaping || (this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16);
+      const leaping = (this.bow !== null || this.hero.arms === 'hammer') && this.actionKind === 'skillE' && this.actionTimer < this.actionDuration * (this.bow ? 0.55 : 0.36);
+      // The dwarf keeps his boots on the ground.
+      const floating = leaping || (this.hero.arms !== 'axe' && this.actionKind === 'ultimate' && this.actionTimer < spec.duration * spec.contact - 0.16);
       const body = this.vrm.scene;
-      body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, leaping ? 6 : floating ? 4 : this.actionKind === 'skillE' ? 9 : 22, dt);
+      body.position.y = THREE.MathUtils.damp(body.position.y, floating ? 1.1 : 0, leaping ? 6 : floating ? 4 : this.bow && this.actionKind === 'skillE' ? 9 : 22, dt);
       if (this.waterEntryLift > 0) body.position.y = this.waterEntryLift;
       else if (body.position.y < 0.002) body.position.y = 0;
       if (!swimming && body.position.y === 0) this.groundFeet();

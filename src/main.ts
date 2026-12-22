@@ -18,6 +18,7 @@ import { ULTIMATES, warmUltimates } from './ultimates';
 import { HeroId, HEROES } from './heroes';
 import { loadElfTextures } from './elf';
 import { archeryWarmUp } from './archery';
+import { heavyWarmUp } from './heavy';
 import type { ProjectileHit } from './archery';
 import { HeroIntro } from './intro';
 import { UltimateScene } from './ultimateScene';
@@ -289,8 +290,9 @@ async function initGame(): Promise<void> {
     cast();
   };
 
-  const endWarmUp = warmUltimates(scene, player.position, player.hero.ranged ? null : assets.katanaTemplate);
-  const warmArrows = player.hero.ranged ? archeryWarmUp(scene, player.position) : [];
+  const endWarmUp = warmUltimates(scene, player.position, player.hero.arms === 'sword' ? assets.katanaTemplate : null);
+  const warmArrows = player.hero.ranged ? archeryWarmUp(scene, player.position)
+    : player.hero.arms === 'sword' ? [] : heavyWarmUp(scene, player.position);
   let warmUpFrames = 3;
 
   const registerComboHit = (): void => {

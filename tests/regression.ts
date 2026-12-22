@@ -16,9 +16,11 @@ import { PlayerController } from '../src/player';
 import { EnemyManager } from '../src/enemies';
 import { buildCharacterClips } from '../src/characterMotions';
 import { ATTACKS } from '../src/combat';
-import { HEROES } from '../src/heroes';
+import { CHARGED, HEROES, STONESKIN } from '../src/heroes';
 import { HeroIntro, INTROS } from '../src/intro';
 import { dressElf } from '../src/elf';
+import { dressHeavy } from '../src/heavyHeroes';
+import { TempestCall } from '../src/heavy';
 import { ArrowFlight, ArrowRain } from '../src/archery';
 import { HERO_ULTIMATE, ULTIMATES } from '../src/ultimates';
 import { VILLAIN_LINES, VillainVoice } from '../src/villainVoice';
@@ -773,11 +775,11 @@ test('turning between clicks redirects the next swing, leaving the current strik
 });
 
 // Elowen. She has her own avatar instance, because the costume changes it.
-async function archer() {
+async function archer(hero = 'elowen') {
   const heroVrm = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
   VRMUtils.rotateVRM0(heroVrm);
   const world = new THREE.Scene();
-  const elf: any = new PlayerController(world, { ...assets, hero: 'elowen', heroVrm });
+  const elf: any = new PlayerController(world, { ...assets, hero, heroVrm });
   const effects: any[] = [];
   const fx: any = new Proxy({}, {
     get: (_, key) => key === 'addEffect' ? (make: any) => { const e = make(world); effects.push(e); return e; } : () => {},
@@ -1101,12 +1103,149 @@ test('a custom avatar keeps the bow but not the elf costume', async () => {
   assert.equal(heroVrm.scene.parent, null);
 });
 
+test('the bodies of Halvar and Durgan are well formed and come off without a trace', async () => {
+  for (const id of ['halvar', 'durgan'] as const) {
+    const bare = (await loader.parseAsync(withoutTextures('public/assets/vita-hero.vrm'), '')).userData.vrm;
+    const snapshot = () => {
+      const out: string[] = [];
+      bare.scene.traverse((o: any) => out.push(`${o.name}|${o.visible}|${o.position.toArray()}|${o.scale.toArray()}`));
+      return out;
+    };
+    const before = snapshot();
+    const costume = dressHeavy(bare, id);
+    assert.notDeepEqual(snapshot(), before);
+    costume.express!(1, 1);
+    for (let i = 0; i < 20; i++) costume.update(1 / 60);
+    bare.scene.traverse((o: any) => {
+      for (const name of ['position', 'normal', 'color', 'skinWeight']) {
+        const attr = o.geometry?.attributes[name];
+        if (attr) assert.ok(attr.array.every(Number.isFinite), `${id} ${o.name} ${name}`);
+      }
+    });
+    costume.dispose();
+    assert.deepEqual(snapshot(), before, id);
+  }
+  const height = async (id: string) => (await archer(id)).elf.vrm.humanoid.getNormalizedBoneNode('head').getWorldPosition(new THREE.Vector3()).y;
+  assert.ok(await height('halvar') > await height('durgan') + 0.35);
+});
+
+test('hammer and axe blows land at their marked moments and leave nothing behind', async () => {
+  for (const id of ['halvar', 'durgan'] as const) {
+    const { elf: hero, run, effects } = await archer(id);
+    for (const kind of ['combo1', 'combo2', 'combo3', 'skillE'] as const) {
+      const spec = HEROES[id].attacks[kind];
+      hero.startAction(kind);
+      const before = run(spec.duration * spec.contact - 0.03);
+      assert.equal(before.length, spec.ticks?.length ?? 0, `${id} ${kind}`);
+      assert.ok(before.every((h) => h.light && h.damage < spec.damage));
+      const hits = run(0.05);
+      assert.equal(hits.length, 1, `${id} ${kind}`);
+      assert.equal(hits[0].range, spec.range);
+      assert.equal(hits[0].damage, spec.damage);
+      assert.equal(hits[0].element, id === 'halvar' && kind === 'skillE' ? 'electro' : 'physical');
+      assert.equal(run(2.5).length, 0);
+      assert.equal(hero.actionKind, 'none');
+      assert.equal(effects.length, 0, `${id} ${kind}`);
+    }
+  }
+});
+
+test('the hammer strikes on the way out and back to his hand; the hatchet only on the way out', async () => {
+  for (const id of ['halvar', 'durgan'] as const) {
+    const { elf: hero, run, effects } = await archer(id);
+    hero.facingYaw = 0;
+    const strikes: string[] = [];
+    let direction = 1;
+    let last = -Infinity;
+    const target = hero.position.clone().add(new THREE.Vector3(0, 0, 6));
+    hero.triggerShurikenThrow((p: THREE.Vector3, _damage: number, hit: any) => {
+      direction = Math.sign(p.z - last); last = p.z;
+      if (hit.struck.has(1) || Math.abs(p.z - target.z) > 0.7) return false;
+      hit.struck.add(1);
+      strikes.push(`${hit.element} ${direction}`);
+      return true;
+    }, target);
+    run(0.45);
+    assert.equal(hero.weaponSocket.visible, id === 'durgan', id);
+    run(2.5);
+    assert.deepEqual(strikes, id === 'halvar' ? ['electro 1', 'electro -1'] : ['physical 1'], id);
+    assert.equal(hero.weaponSocket.visible, true);
+    assert.equal(effects.length, 0);
+  }
+  // Another move calls the hammer back at once.
+  const { elf: halvar, run } = await archer('halvar');
+  halvar.triggerShurikenThrow(() => false, null);
+  run(0.5);
+  assert.equal(halvar.weaponSocket.visible, false);
+  halvar.triggerSkillE(() => false, null);
+  run(0.2);
+  assert.equal(halvar.actionKind, 'skillE');
+  assert.equal(halvar.weaponSocket.visible, true);
+});
+
+test('Stormheart strengthens blows and Stoneskin softens them, both for a limited time', async () => {
+  const storm = await archer('halvar');
+  storm.elf.hp = 1000;
+  assert.equal(storm.elf.triggerStorm(storm.fx, () => false), true);
+  assert.equal(storm.elf.hp, 1000 + CHARGED.heal);
+  storm.elf.startAction('combo1');
+  const [hit] = storm.run(0.6);
+  assert.equal(hit.element, 'electro');
+  assert.equal(hit.damage, Math.round(HEROES.halvar.attacks.combo1.damage * CHARGED.bonus));
+  storm.run(CHARGED.seconds);
+  storm.elf.startAction('combo1');
+  assert.equal(storm.run(0.6)[0].element, 'physical');
+  assert.equal(storm.effects.length, 0);
+
+  const stone = await archer('durgan');
+  assert.equal(stone.elf.triggerStorm(stone.fx, () => false), true);
+  const lost = () => {
+    stone.elf.iFrameTimer = 0;
+    const hp = stone.elf.hp;
+    stone.elf.takeDamage(500, stone.fx);
+    return hp - stone.elf.hp;
+  };
+  assert.equal(lost(), 500 * STONESKIN.taken);
+  stone.run(STONESKIN.seconds + 0.2);
+  assert.equal(lost(), 500);
+  assert.equal(stone.effects.length, 0);
+  // Falling ends it.
+  stone.elf.stoneskin = 5;
+  stone.elf.iFrameTimer = 0;
+  stone.elf.takeDamage(99999, stone.fx);
+  assert.equal(stone.elf.stoneskin, 0);
+});
+
+test('Tempest Call strikes in waves, Earthshaker once, and both ultimates strike in order', async () => {
+  for (const id of ['halvar', 'durgan'] as const) {
+    const { elf: hero, fx, run, effects } = await archer(id);
+    const { attacks } = HEROES[id];
+    assert.equal(hero.triggerBurstQ(null), true);
+    const burst = run(4);
+    assert.equal(burst.length, id === 'halvar' ? TempestCall.WAVES : 1);
+    assert.equal(burst[0].damage, attacks.burstQ.damage);
+    const target = hero.position.clone().add(new THREE.Vector3(5, 0, 0));
+    hero.ultimateCharge = 100;
+    assert.equal(hero.triggerUltimate(fx, target), true);
+    const early = run(attacks.ultimate.duration * attacks.ultimate.contact - 0.03);
+    assert.equal(early.length, HERO_ULTIMATE.ticks.length);
+    assert.ok(early.every((h) => h.pinning));
+    assert.equal(hero.takeDamage(500, fx), false);
+    const last = run(4);
+    assert.equal(last.length, 1);
+    assert.equal(last[0].damage, attacks.ultimate.damage);
+    assert.ok(Math.hypot(last[0].origin.x - target.x, last[0].origin.z - target.z) < 1e-6);
+    assert.equal(hero.actionKind, 'none');
+    assert.equal(effects.length, 0, id);
+  }
+});
+
 test('entrances end, or can be skipped at any moment, with the hero ready to play', async () => {
   const element = () => ({ textContent: '', style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} } });
   const made = new Map<string, any>();
   (globalThis as any).document = { getElementById: (id: string) => made.get(id) ?? made.set(id, element()).get(id) };
   try {
-    for (const hero of ['vita', 'elowen'] as const) {
+    for (const hero of ['vita', 'elowen', 'halvar', 'durgan'] as const) {
       const script = INTROS[hero];
       assert.ok(script.camera[script.camera.length - 1].t >= script.length - 1e-6);
       for (const line of script.lines) assert.ok(line.from >= script.speaks && line.to <= script.length);
@@ -1173,12 +1312,12 @@ test('audio rotates with the camera, rolls off with distance and stays finite at
   assert.equal(spatialMix(0,50,0).level,0);
 });
 
-test('both heroes alternate hand entries, coast to a stop and tread with their heads above water', async t => {
-  const {elf} = await archer();
+test('all heroes alternate hand entries, coast to a stop and tread with their heads above water', async t => {
+  const others = await Promise.all(['elowen','halvar','durgan'].map(async h => (await archer(h)).elf));
   setActiveMap('windhaven');
   t.after(()=>{ setActiveMap('island'); reset(); player.waterState='dry'; });
   reset();
-  for (const actor of [player,elf]) {
+  for (const actor of [player,...others]) {
     const center = getRiverCenterZ(12);
     actor.position.set(12,getGroundHeight(12,center),center);
     const contacts: number[] = [];

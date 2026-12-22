@@ -21,10 +21,10 @@ export interface ArrowTraits {
 }
 
 export interface ProjectileHit extends ArrowTraits {
-  element: 'nature';
+  element: 'nature' | 'electro' | 'physical';
   /** Travel direction, for knockback. */
   direction: THREE.Vector3;
-  /** Enemies already struck by this arrow. */
+  /** Enemies already struck by this projectile. */
   struck: Set<number>;
 }
 

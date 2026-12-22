@@ -357,6 +357,12 @@ export class Forge {
     return this;
   }
 
+  /** Stretches everything made so far for bones whose name matches. Bone space: arms lie along X. */
+  stretch(bones: RegExp, x: number, y: number, z: number): this {
+    for (const [bone, { solid, glow }] of this.parts) if (bones.test(bone)) for (const geo of [...solid, ...glow]) geo.scale(x, y, z);
+    return this;
+  }
+
   /** Plate with a raised border. */
   plate(bone: string, spec: PanelSpec, finish: Finish, trim: Finish | null, trimRadius = 0.005): this {
     const put = /^[A-Z]/.test(bone) ? this.pair.bind(this) : (this.add.bind(this) as Forge['pair']);

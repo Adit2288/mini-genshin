@@ -37,7 +37,7 @@ export interface Costume {
   dispose(): void;
 }
 
-interface Look {
+export interface Look {
   skin: number;
   shade: number;
   under: number;
@@ -74,14 +74,14 @@ function twin(f: Forge, bone: 'head' | 'upperChest' | 'hips' | 'spine' | 'chest'
 }
 
 /** Heroic build: the avatar's bones are moved by these factors before dressing. */
-const FRAME: Partial<Record<VRMHumanBoneName, V3>> = {
+export const FRAME: Partial<Record<VRMHumanBoneName, V3>> = {
   spine: [1, 1.25, 1], chest: [1, 1.2, 1], upperChest: [1, 1.12, 1], neck: [1, 1.12, 1], head: [1, 1.1, 1],
   leftUpperArm: [1.95, 1, 1], rightUpperArm: [1.95, 1, 1], leftLowerArm: [1.22, 1, 1], rightLowerArm: [1.22, 1, 1],
   leftHand: [1.16, 1, 1], rightHand: [1.16, 1, 1], leftUpperLeg: [1.3, 1, 1], rightUpperLeg: [1.3, 1, 1],
 };
 
 /** Muscled body under the armour. */
-function forgeBody(f: Forge, k: Look): void {
+export function forgeBody(f: Forge, k: Look): void {
   const skin = { color: k.skin };
   const under = { color: k.under };
   f.add('hips', loft([[0.1, 0.12, 0.092], [0.02, 0.14, 0.105], [-0.06, 0.135, 0.105], [-0.11, 0.06, 0.07]]), under);
@@ -388,7 +388,7 @@ function buildVoid(k: Look): Build {
 const BUILDERS = { ember: buildEmber, rime: buildRime, void: buildVoid };
 
 /** Hide the avatar's own mesh and apply the heroic proportions. Returns the undo. */
-function takeOverBody(vrm: VRM): () => void {
+export function takeOverBody(vrm: VRM, frame = FRAME): () => void {
   const hidden: THREE.Object3D[] = [];
   vrm.scene.traverse((node) => {
     if ((node as THREE.Mesh).isMesh && node.visible) {
@@ -397,7 +397,7 @@ function takeOverBody(vrm: VRM): () => void {
     }
   });
   const moved: [THREE.Object3D, THREE.Vector3][] = [];
-  for (const [bone, factor] of Object.entries(FRAME)) {
+  for (const [bone, factor] of Object.entries(frame)) {
     const node = vrm.humanoid.getNormalizedBoneNode(bone as VRMHumanBoneName);
     if (!node) continue;
     moved.push([node, node.position.clone()]);

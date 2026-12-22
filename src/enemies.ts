@@ -600,14 +600,14 @@ export class EnemyManager {
       if (pos.y < enemy.position.y - 0.2 || pos.y > enemy.position.y + (enemy.type === 'slime' ? 1.7 : 2.8)) continue;
       if (Math.hypot(dx, dz) <= enemy.radius + 0.55) {
         if (arrow) {
-          sound.playArrowHit(pos);
+          if (arrow.element === 'nature') sound.playArrowHit(pos);
           arrow.struck.add(enemy.id);
           const dmg = Math.round(damage * (0.94 + Math.random() * 0.14));
-          this.damageEnemy(enemy, enemy.state === 'ultimate' ? Math.round(dmg * ULTIMATE_GUARD) : dmg, 'nature', vfx);
+          this.damageEnemy(enemy, enemy.state === 'ultimate' ? Math.round(dmg * ULTIMATE_GUARD) : dmg, arrow.element === 'physical' ? 'normal' : arrow.element, vfx);
           if (arrow.root) this.rootEnemy(enemy, arrow.root, vfx);
           // Light arrows only wear down poise, or nothing could ever reach an archer.
           this.flinch(enemy, arrow.direction, arrow.heavy ?? false, arrow.heavy ? 4 : 1, !arrow.heavy);
-          this.tryTriggerReaction(enemy, 'nature', vfx);
+          this.tryTriggerReaction(enemy, arrow.element, vfx);
           return true;
         }
         this.damageEnemy(enemy, damage, 'electro', vfx);

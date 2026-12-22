@@ -39,7 +39,7 @@ Choose **Graphics · Performance** on the map screen for integrated graphics. Th
 
 ## Combat
 
-Play as Vita with a katana or Elowen with a bow. Fight through waves of slimes and wardens. Each wave ends with a rotating boss encounter against the Remnant Overlord, Vharok, Skaldrith or Nyxaroth. Use Vita’s **Storm Ward** to heal and strike nearby enemies, or Elowen’s **Blessing of the Grove** to heal over time and hold enemies in place.
+Play as Vita with a katana, Elowen with a bow, Halvar with a war hammer or Durgan with a great axe. Fight through waves of slimes and wardens. Each wave ends with a rotating boss encounter against the Remnant Overlord, Vharok, Skaldrith or Nyxaroth. Use Vita’s **Storm Ward** to heal and strike nearby enemies, or Elowen’s **Blessing of the Grove** to heal over time and hold enemies in place. Halvar’s **Stormheart** charges his blows with lightning, and Durgan’s **Stoneskin** softens every hit he takes.
 
 See [the game guide](./START_HERE.md) for setup, map links, boss abilities and tests.
 

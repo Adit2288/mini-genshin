@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { petals } from './archery';
+import { RisingStones } from './heavy';
 import type { HeroId } from './heroes';
 import type { PlayerController } from './player';
 import { sound } from './audio';
@@ -42,6 +43,26 @@ export const ULTIMATE_SCENES: Record<HeroId, SceneScript> = {
       { t: 0.9, angle: -0.2, dist: 1.15, height: 1.4, look: 1.38 },
       { t: 1.35, angle: 0.35, dist: 2.8, height: 0.7, look: 1.4 },
       { t: 2.3, angle: 0.75, dist: 3.4, height: 0.5, look: 1.6 },
+    ],
+  },
+  halvar: {
+    length: 2.3, strike: 1.2, wakes: 0.5, line: 'The storm answers to me.',
+    voice: { at: 0.1, from: 2.9, length: 2.1 },
+    camera: [
+      { t: 0, angle: 0.45, dist: 1.6, height: 1.55, look: 1.62 },
+      { t: 0.8, angle: 0.25, dist: 1.4, height: 1.58, look: 1.64 },
+      { t: 1.2, angle: -0.15, dist: 3.4, height: 0.6, look: 1.75 },
+      { t: 2.3, angle: -0.45, dist: 4.1, height: 0.45, look: 1.85 },
+    ],
+  },
+  durgan: {
+    length: 2.3, strike: 1.2, wakes: 0.5, line: 'Mind your knees. I aim low.',
+    voice: { at: 0.1, from: 3.4, length: 2.75 },
+    camera: [
+      { t: 0, angle: -0.45, dist: 1.55, height: 1.1, look: 1.16 },
+      { t: 0.8, angle: -0.25, dist: 1.4, height: 1.12, look: 1.18 },
+      { t: 1.2, angle: 0.15, dist: 3, height: 0.45, look: 1.2 },
+      { t: 2.3, angle: 0.45, dist: 3.6, height: 0.35, look: 1.35 },
     ],
   },
 };
@@ -152,15 +173,17 @@ export class UltimateScene {
     const room = (side: number) => Math.min(...s.camera.map((k) => this.free(k.angle * side, k.dist)));
     this.side = room(1) >= room(-1) ? 1 : -1;
 
-    const vita = player.heroId === 'vita';
-    this.effect = vita ? new StormCall(scene, this.at, this.front, s.strike, () => player.bladeTip()) : new GroveCall(scene, this.at, s.strike);
+    const { arms } = player.hero;
+    this.effect = arms === 'bow' ? new GroveCall(scene, this.at, s.strike)
+      : arms === 'axe' ? new RisingStones(scene, this.at, this.front, s.strike, s.length + 1)
+        : new StormCall(scene, this.at, this.front, s.strike, () => player.bladeTip());
     document.getElementById('cut-in-name')!.textContent = player.hero.ultimate.name;
     this.card.style.setProperty('--ult', `#${player.hero.ultimate.color.toString(16).padStart(6, '0')}`);
     this.card.classList.remove('hidden', 'named', 'over');
     document.getElementById('hud')!.classList.add('intro');
     player.beginIntro();
     player.stage!.shut = 1;
-    sound.playUltimateOpening(player.heroId);
+    sound.playUltimateOpening(player.hero.arms);
   }
 
   private free(angle: number, dist: number): number {
@@ -173,8 +196,8 @@ export class UltimateScene {
   /** Call before the player's own update. True when finished. */
   perform(dt: number): boolean {
     const { script, player } = this;
-    const vita = player.heroId === 'vita';
-    if (this.t === 0) player.act(vita ? 'vow' : 'greet', 0.08);
+    const { arms } = player.hero;
+    if (this.t === 0) player.act(arms === 'bow' ? 'greet' : 'vow', 0.08);
     this.t += dt;
     const { t } = this;
     if (this.skipped || t >= script.length) return true;
@@ -190,8 +213,9 @@ export class UltimateScene {
     if (!this.struck && t >= script.strike) {
       this.struck = true;
       this.card.classList.add('named');
-      this.shake(vita ? 0.6 : 0.2);
-      if (vita) sound.playThunder(0.8);
+      this.shake(arms === 'bow' ? 0.2 : 0.6);
+      if (arms === 'axe') sound.playUltimateImpact(0.8);
+      else if (arms !== 'bow') sound.playThunder(0.8);
       else {
         player.act('skyshot', 0.22, 1.1);
         stage.draw = true;
