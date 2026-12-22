@@ -1447,3 +1447,59 @@ test('large enemies turn smoothly, accelerate, then stop walking when rooted', t
     assert.equal(e.gait!.speed,0);
   }
 });
+
+test('all three enemy types back out of a dead end and round the wall before attacking', t => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:800, innerHeight:600};
+  t.after(() => { delete (globalThis as any).document; delete (globalThis as any).window; reset(); });
+  const camera = new THREE.PerspectiveCamera();
+  const walls: Obstacle[] = [];
+  for (let x = -3; x <= 3; x++) walls.push({x, z: 18, radius: .65});
+  for (const x of [-3, 3]) for (let z = 19; z <= 23; z++) walls.push({x, z, radius: .65});
+  for (const kind of ['hammer', 'boss', 'slime']) {
+    reset();
+    player.position.set(0, getGroundHeight(0, 15), 15);
+    const mgr = new EnemyManager(new THREE.Scene(), element() as any, assets, undefined, undefined, undefined, walls);
+    const e = mgr.enemies.find(o => o.type === kind)!;
+    mgr.enemies = [e];
+    e.position.set(1.45, getGroundHeight(1.45, 19.55), 19.55);
+    e.attackCooldown = 0;
+    let backtracked = false;
+    for (let i = 0; i < 30 * 15 && e.position.distanceTo(player.position) > 3.1; i++) {
+      mgr.update(1/30, player, camera, vfx);
+      mgr.resolveCollisions(player, walls);
+      backtracked ||= e.position.z > 24;
+      if (!backtracked) assert.notEqual(e.state, 'windup');
+      for (const wall of walls)
+        assert.ok(Math.hypot(e.position.x-wall.x, e.position.z-wall.z) >= wall.radius + e.radius*.7 - .015);
+    }
+    assert.ok(backtracked && e.position.distanceTo(player.position) <= 3.1, kind + ' stuck at ' + e.position.toArray());
+  }
+});
+
+test('Windhaven pursuit uses the alley around a real house and stays out of its walls', t => {
+  const element = () => ({style:{}, appendChild(){}, remove(){}});
+  (globalThis as any).document = {createElement: element};
+  (globalThis as any).window = {innerWidth:844, innerHeight:390};
+  setActiveMap('windhaven');
+  t.after(() => { setActiveMap('island'); delete (globalThis as any).document; delete (globalThis as any).window; reset(); });
+  reset();
+  const scene = new THREE.Scene(), walls: Obstacle[] = [];
+  buildWindhaven(scene, walls, getGroundHeight, WATER_LEVEL);
+  const mgr = new EnemyManager(scene, element() as any, assets, undefined, undefined, undefined, walls);
+  const camera = new THREE.PerspectiveCamera();
+  const boss = mgr.enemies.find(e => e.type === 'boss')!;
+  mgr.enemies = [boss];
+  boss.position.set(3, getGroundHeight(3,-32), -32);
+  player.position.set(16, getGroundHeight(16,-32), -32);
+  let turned = false;
+  for (let frame=0; frame<60*10 && boss.position.distanceTo(player.position)>3.15; frame++) {
+    boss.attackCooldown = 10;
+    mgr.update(1/60, player, camera, vfx);
+    mgr.resolveCollisions(player, walls);
+    turned ||= Math.abs(boss.position.z+32) > 4;
+    assert.ok(!walls.some(o => Math.hypot(o.x-boss.position.x, o.z-boss.position.z) < o.radius + .82));
+  }
+  assert.ok(turned && boss.position.distanceTo(player.position) < 3.2, boss.position.toArray().join(', '));
+});

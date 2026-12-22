@@ -1,5 +1,7 @@
 import { contactShadows } from './surfaces';
 import './style.css';
+import './mobile.css';
+import { bindTouch, touchScreen } from './touch';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -67,7 +69,8 @@ const vrmFileInput = document.getElementById('vrm-file-input') as HTMLInputEleme
 
 const params = new URLSearchParams(location.search);
 if (params.has('nohud')) document.getElementById('hud')!.classList.add('hidden');
-const lowQuality = params.get('quality') === 'low';
+document.documentElement.classList.toggle('touch', touchScreen);
+const lowQuality = params.has('quality') ? params.get('quality') === 'low' : touchScreen;
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: !lowQuality,
@@ -76,8 +79,8 @@ const renderer = new THREE.WebGLRenderer({
 // `?villain=ember` starts the run with that villain instead of the Overlord.
 const firstVillain = VILLAIN_ORDER.find((id) => id === params.get('villain'));
 function pixelRatio() {
-  const maxPixels = lowQuality ? 1280*720 : 1920*1080;
-  return Math.min(window.devicePixelRatio, lowQuality ? 1 : 1.5,
+  const maxPixels = lowQuality ? (touchScreen ? 960*540 : 1280*720) : 1920*1080;
+  return Math.min(window.devicePixelRatio, lowQuality ? (touchScreen ? 1.35 : 1) : 1.5,
     Math.sqrt(maxPixels / (window.innerWidth * window.innerHeight)));
 }
 renderer.setPixelRatio(pixelRatio());
@@ -89,7 +92,8 @@ const EXPOSURE = 1.06;
 renderer.toneMappingExposure = EXPOSURE;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 420);
+const fieldOfView = () => touchScreen && innerHeight > innerWidth ? 71 : 56;
+const camera = new THREE.PerspectiveCamera(fieldOfView(), window.innerWidth / window.innerHeight, 0.2, 420);
 
 // Low quality renders directly, without allocating the bloom framebuffers.
 const composer = lowQuality ? null : new EffectComposer(renderer);
@@ -103,6 +107,7 @@ if (composer) {
 
 // The window may resize while the map picker is still open.
 window.addEventListener('resize', () => {
+  camera.fov = fieldOfView();
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(pixelRatio());
@@ -160,8 +165,7 @@ function chooseMap(): Promise<MapId> {
   const quality = document.getElementById('quality')!;
   quality.textContent = lowQuality ? 'Graphics · Performance' : 'Graphics · High';
   quality.addEventListener('click', () => {
-    if (lowQuality) params.delete('quality');
-    else params.set('quality', 'low');
+    params.set('quality', lowQuality ? 'high' : 'low');
     location.search = params.toString();
   });
   showHeroChoice();
@@ -186,16 +190,16 @@ function chooseMap(): Promise<MapId> {
 
 /** Maps are built once per page load, so the menu and a restart both load the page anew. */
 function openPage(query: Record<string, string>): void {
-  if (lowQuality) query.quality = 'low';
+  if (params.has('quality')) query.quality = lowQuality ? 'low' : 'high';
   const search = new URLSearchParams(query).toString();
   location.assign(location.pathname + (search ? `?${search}` : ''));
 }
 
 async function initGame(): Promise<void> {
   // Assets load behind the menu, so choosing a map rarely means waiting.
-  const loading = loadAllGameAssets();
-  const elfTextures = loadElfTextures();
+  const loading = loadAllGameAssets(lowQuality);
   const mapId = await chooseMap();
+  const elfTextures = heroId === 'elowen' ? loadElfTextures() : null;
   // Counts as the click that lets the browser play sound.
   sound.unlock(mapId);
   const voice = sound.loadVoice(`./voice/${heroId}.mp3`);
@@ -217,7 +221,7 @@ async function initGame(): Promise<void> {
   if (hell) vfx.splashColor = 0xff8a2a;
   const player = new PlayerController(scene, assets);
 
-  let enteredCombat = !enka;
+  let enteredCombat = false;
   let waveBannerTimer = 0;
   let comboHits = 0;
   let comboTimer = 0;
@@ -242,7 +246,8 @@ async function initGame(): Promise<void> {
       shakeIntensity = Math.max(shakeIntensity, 0.22);
     },
     // The Ember Tyrant rules the abyss.
-    firstVillain ?? (hell ? 'ember' : undefined)
+    firstVillain ?? (hell ? 'ember' : undefined),
+    world.obstacles
   );
 
   const showUltimateCard = (name: string, hint: string, color: number): void => {
@@ -275,6 +280,7 @@ async function initGame(): Promise<void> {
       showUltimateCard(player.hero.ultimate.name, '', player.hero.ultimate.color);
       return;
     }
+    touch?.reset();
     ultimateCardEl.classList.remove('show');
     villainVoice.stop();
     // Nobody may stand between the camera and the hero.
@@ -354,8 +360,8 @@ async function initGame(): Promise<void> {
   const moveVec = new THREE.Vector3();
 
   function computeCameraRelativeMove(): THREE.Vector3 {
-    let fwdInput = 0;
-    let rightInput = 0;
+    let fwdInput = touch?.forward ?? 0;
+    let rightInput = touch?.right ?? 0;
     if (keys.has('KeyW') || keys.has('ArrowUp')) fwdInput += 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) fwdInput -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) rightInput += 1;
@@ -374,7 +380,7 @@ async function initGame(): Promise<void> {
       0,
       camFwdZ * fwdInput + camRightZ * rightInput
     );
-    moveVec.normalize();
+    moveVec.clampLength(0, 1);
     return moveVec;
   }
 
@@ -396,12 +402,13 @@ async function initGame(): Promise<void> {
   let paused = false;
   let pausedAt = 0;
   function pause(): void {
-    if (paused || intro) return;
+    if (paused || (intro && player.stage)) return;
     closeOpening();
     paused = true;
     sound.setPaused(true);
     pausedAt = performance.now();
     keys.clear();
+    touch?.reset();
     dragButton = -1;
     if (captured()) document.exitPointerLock();
     pauseMenuEl.classList.remove('hidden');
@@ -414,7 +421,7 @@ async function initGame(): Promise<void> {
     pauseMenuEl.classList.add('hidden');
     (document.activeElement as HTMLElement | null)?.blur();
     // Browsers refuse this for a moment after Esc. Then a click in the world does it.
-    if (!fallback) void capture(true);
+    if (!touchScreen && !fallback) void capture(true);
   }
   document.getElementById('btn-menu')!.addEventListener('click', pause);
   document.getElementById('pause-resume')!.addEventListener('click', resume);
@@ -423,6 +430,12 @@ async function initGame(): Promise<void> {
     map: mapId, hero: heroId, nointro: '', ...(firstVillain ? { villain: firstVillain } : {}),
   }));
   document.getElementById('pause-controls')!.addEventListener('click', () => {
+    if (touchScreen) {
+      const guide = document.getElementById('touch-help')!;
+      guide.hidden = !guide.hidden;
+      if (!guide.hidden) guide.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     helpCardEl.classList.remove('hidden');
     resume();
   });
@@ -460,7 +473,7 @@ async function initGame(): Promise<void> {
     keys.add(code);
     if (code === 'Tab' || code === 'Space') e.preventDefault();
     if (e.repeat) return;
-    if (intro && code !== 'KeyM') {
+    if (intro && player.stage && code !== 'KeyM') {
       // Not for volume, screenshots and the like.
       if (/^(Key|Digit|Arrow|Space|Enter|Escape|Tab|Shift)/.test(code) && !e.ctrlKey && !e.altKey && !e.metaKey) intro.skip();
       return;
@@ -554,7 +567,8 @@ async function initGame(): Promise<void> {
     pending = true;
     try { await canvas.requestPointerLock(); } catch { dragHint(); }
   }
-  if (fallback) dragHint();
+  if (touchScreen) hint('Drag to look  ·  Hold attack for combos', 3800);
+  else if (fallback) dragHint();
   else hint('Click to steer  ·  Esc for menu  ·  H for controls', 7000);
   document.addEventListener('pointerlockerror', dragHint);
   document.addEventListener('pointerlockchange', () => {
@@ -577,16 +591,14 @@ async function initGame(): Promise<void> {
   canvas.addEventListener('mousedown', e => {
     sound.unlock();
     e.preventDefault();
-    if (intro) {
+    if (intro && player.stage) {
       intro.skip();
       if (e.button === 0 && !captured() && !fallback) void capture();
       return;
     }
     if (opening) return;
     if (e.button === 1) {
-      manualTurn = 0;
-      lockedEnemyId = lockedEnemyId === null
-        ? enemyMgr.findNextLockTarget(player.position, null)?.id ?? null : null;
+      toggleLock();
     } else if (e.button === 0 && captured()) {
       player.triggerBasicAttack(aimPoint());
     } else if (e.button === 0 && !fallback) {
@@ -599,6 +611,35 @@ async function initGame(): Promise<void> {
     }
   });
   let manualTurn = 0;
+  function toggleLock() {
+    manualTurn = 0;
+    lockedEnemyId = lockedEnemyId === null
+      ? enemyMgr.findNextLockTarget(player.position, null)?.id ?? null : null;
+  }
+  function zoom(amount: number) {
+    camDist = THREE.MathUtils.clamp(camDist + amount, 4.2, 14);
+  }
+  const touch = touchScreen ? bindTouch(canvas, player.hero, {
+    attack: () => player.triggerBasicAttack(aimPoint()),
+    jump: () => player.jump(),
+    lock: toggleLock,
+    look: (dx, dy) => look(dx, dy, 3.5 / Math.max(480, Math.min(850, innerWidth))),
+    zoom,
+    skip: () => {
+      sound.unlock();
+      // Once the HUD returns, the remaining entrance is only a camera fade.
+      if (intro && player.stage) { intro.skip(); return true; }
+      if (opening) opening.scene.skip();
+      return paused || !!opening;
+    },
+  }) : null;
+  let repeatIn = .15;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && touch) {
+      touch.reset();
+      pause();
+    }
+  });
   window.addEventListener('mousemove', e => {
     if (pending || (!captured() && dragButton < 0)) return;
     const dx = e.movementX, dy = e.movementY;
@@ -610,14 +651,16 @@ async function initGame(): Promise<void> {
     }
     travel += Math.abs(dx) + Math.abs(dy);
     if (!captured() && travel < 4) return;
+    look(dx, dy, sensitivity * .00029);
+  });
+  function look(dx: number, dy: number, speed: number) {
     if (lockedEnemyId !== null) {
       manualTurn += dx;
       if (Math.abs(manualTurn) > 22) lockedEnemyId = null;
     } else manualTurn = 0;
-    const speed = sensitivity * 0.00029;
     camYaw -= dx * speed;
     camPitch = THREE.MathUtils.clamp(camPitch + dy * speed * 0.85, -0.62, 1.22);
-  });
+  }
   window.addEventListener('mouseup', e => {
     if (e.button !== dragButton) return;
     if (dragButton === 0 && travel < 4) player.triggerBasicAttack(aimPoint());
@@ -625,6 +668,7 @@ async function initGame(): Promise<void> {
   });
   window.addEventListener('blur', () => {
     keys.clear();
+    touch?.reset();
     dragButton = -1;
     if (captured()) document.exitPointerLock();
   });
@@ -632,7 +676,7 @@ async function initGame(): Promise<void> {
   canvas.addEventListener(
     'wheel',
     (e) => {
-      camDist = THREE.MathUtils.clamp(camDist + e.deltaY * 0.005, 4.2, 14.0);
+      zoom(e.deltaY * 0.005);
     },
     { passive: true }
   );
@@ -886,6 +930,9 @@ async function initGame(): Promise<void> {
       lockReticleEl.classList.add('hidden');
     }
 
+    if (touch && touch.lock.getAttribute('aria-pressed') !== String(lockedEnemyId !== null)) {
+      touch.lock.setAttribute('aria-pressed', String(lockedEnemyId !== null));
+    }
     drawMinimap();
   }
 
@@ -901,10 +948,7 @@ async function initGame(): Promise<void> {
     const frameTime = (now - lastTime) / 1000;
     const rawDt = Math.min(0.05, frameTime);
     lastTime = now;
-    if (paused) {
-      if (composer) composer.render(); else renderer.render(scene, camera);
-      return;
-    }
+    if (paused) return;
 
     fpsFrames++;
     fpsTimer += frameTime;
@@ -941,8 +985,15 @@ async function initGame(): Promise<void> {
     const shoreline = Math.min(lavaShore(player.position.x, player.position.z),
       Math.abs(player.position.z - getRiverCenterZ(player.position.x)) - getRiverHalfWidth(player.position.x));
     sound.listen(player.position, camYaw, Math.max(0, shoreline) + Math.max(0, player.position.y - 1), player.gliding);
-    world.update(dt, elapsed);
+    world.update(dt, elapsed, player.position);
 
+    if (touch?.held && !intro && !opening) {
+      repeatIn -= dt;
+      if (repeatIn <= 0) {
+        player.triggerBasicAttack(aimPoint());
+        repeatIn = .15;
+      }
+    } else repeatIn = .15;
     const moveInput = computeCameraRelativeMove();
     // Let the player look around before the first patrol advances.
     if (!enteredCombat && (moveInput.lengthSq() || player.combatActive)) enteredCombat = true;

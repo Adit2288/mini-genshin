@@ -1,3 +1,4 @@
+import { Landscape } from './landscape';
 import { weatherSurfaces } from './surfaces';
 import { dressShore, shoreHeight } from './shore';
 import { buildWater } from './water';
@@ -51,7 +52,7 @@ export interface WorldHandles {
   geysers: FireGeysers | null;
   getTimePhaseLabel: () => TimePhase;
   advanceTimePhase: () => void;
-  update: (dt: number, elapsed: number) => void;
+  update: (dt: number, elapsed: number, viewer: THREE.Vector3) => void;
 }
 
 export function seededRandom(seed: number): () => number {
@@ -70,7 +71,8 @@ function scatterInstancedModel(
   scene: THREE.Scene,
   template: THREE.Object3D,
   transforms: { pos: THREE.Vector3; rotY: number; scale: number }[],
-  castShadow = false
+  castShadow = false,
+  range?: { updates: ((viewer: THREE.Vector3) => void)[]; distance: number; distant?: boolean }
 ): void {
   if (transforms.length === 0) return;
   template.updateMatrixWorld(true);
@@ -102,13 +104,33 @@ function scatterInstancedModel(
       finalMat.multiplyMatrices(dummy.matrix, part.localMat);
       inst.setMatrixAt(i, finalMat);
     }
-    inst.instanceMatrix.needsUpdate = true;
+    if (range) {
+      // Keep the full batch bounds for frustum culling. Compact the visible
+      // instances only when the viewer has moved a few metres.
+      inst.computeBoundingSphere();
+      const original = inst.instanceMatrix.array.slice();
+      inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      range.updates.push(viewer => {
+        let n = 0;
+        for (let i=0; i<transforms.length; i++) {
+          const near = transforms[i].pos.distanceToSquared(viewer) < range.distance ** 2;
+          if (near === !!range.distant) continue;
+          inst.instanceMatrix.array.set(original.subarray(i*16,i*16+16),n++*16);
+        }
+        inst.count = n;
+        inst.visible = n > 0;
+        inst.instanceMatrix.needsUpdate = true;
+      });
+    }
     scene.add(inst);
   }
 }
 
 export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality = false): WorldHandles {
   const rand = seededRandom(303);
+  const updates: ((viewer: THREE.Vector3) => void)[] = [];
+  const lastViewer = new THREE.Vector3(Infinity,0,0);
+  const near = (distance: number) => lowQuality ? {updates,distance} : undefined;
   const obstacles: Obstacle[] = [];
   const city = getActiveMap() === 'windhaven';
   const onPeak = getActiveMap() === 'wisteria';
@@ -125,7 +147,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   if (enka) stoneTex.repeat.setScalar(68);
 
   // 1. Atmospheric Sky Dome + Stars + Distance Fog
-  const fog = new THREE.FogExp2(0xdbf0ff, 0.0042);
+  const fog = new THREE.FogExp2(0xdbf0ff, city ? .0068 : .009);
   scene.fog = fog;
 
   const skyGeo = new THREE.SphereGeometry(320, 32, 22);
@@ -331,6 +353,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   // Rocky Underside
   const rockMat = createToonMaterial(hell ? 0x2c2226 : enka ? 0x263044 : 0x525b68, { map: stoneTex });
+  rockMat.name = 'Rock';
   const cliff = new THREE.CylinderGeometry(ISLAND_RADIUS, ISLAND_RADIUS * 0.91, 1, 192, 1, true);
   const rim = cliff.attributes.position;
   for (let i = 0; i < rim.count; i++) {
@@ -353,6 +376,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
   scene.add(underMesh);
 
   const bankHeight = shoreHeight(topGeo, ISLAND_RADIUS);
+  const landscape = new Landscape(bankHeight, seededRandom(1881), lowQuality);
   const water = hell
     ? buildLava(scene, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight)
     : buildWater(scene, lowQuality, seededRandom(733), skyUniforms.horizonColor.value, sunLight.position, bankHeight);
@@ -371,31 +395,48 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
 
   function buildIslandLandmarks(): void {
     // 5. Arched Stone Bridge + Glowing Candelabra / Lanterns
-    const bridgeGroup = new THREE.Group();
-    const bridgeStoneMat = createToonMaterial(0xcbd5e1, { map: stoneTex });
     const trimStoneMat = createToonMaterial(0x94a3b8, { map: stoneTex });
     const spanHalf = getRiverHalfWidth(0) + 1.8;
     const riverMidZ = getRiverCenterZ(0);
+    // Each paver follows the collision deck. Worn caps, ribs and inlays share
+    // the same geometry and one draw call across the entire span.
+    const blocks: THREE.Matrix4[] = [];
+    const tones: THREE.Color[] = [];
+    const piece = new THREE.Object3D();
     const segs = 16;
-
+    const paving = [0xc8c7c0,0xb6b7b5,0xc0c4c3,0xb7bcc2];
     for (let i = 0; i < segs; i++) {
-      const t = -1 + (i / (segs - 1)) * 2;
-      const pz = riverMidZ + t * spanHalf;
-      const py = 0.45 + (1 - t * t) * 0.9;
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.26, 0.76), bridgeStoneMat);
-      slab.position.set(0, py - 0.13, pz);
-      slab.rotation.x = Math.atan((2 * t * 0.9) / spanHalf);
-      slab.castShadow = true;
-      slab.receiveShadow = true;
-      bridgeGroup.add(slab);
-
-      // Side stone curb rails
-      for (const sideX of [-2.2, 2.2]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.48, 0.74), trimStoneMat);
-        rail.position.set(sideX, py + 0.18, pz);
-        rail.rotation.x = slab.rotation.x;
-        rail.castShadow = true;
-        bridgeGroup.add(rail);
+      const t = (i+.5)*2/segs-1;
+      const pz = riverMidZ + t*spanHalf;
+      const py = .45 + (1-t*t)*.9;
+      const slope = Math.atan(1.8*t/spanHalf);
+      const depth = 2*spanHalf/segs/Math.cos(slope);
+      const put = (x:number, dy:number, w:number, h:number, d:number, color:number, yaw=0) => {
+        piece.position.set(x,py+dy,pz);
+        piece.scale.set(w,h,d);
+        piece.rotation.set(slope,yaw,0);
+        piece.updateMatrix();
+        blocks.push(piece.matrix.clone());
+        tones.push(new THREE.Color(color));
+      };
+      put(0,-.26,4.7,.24,depth+.04,0x676b73);
+      for (let j=-2; j<=2; j++) {
+        put(j*.8,-.1,.795,.2,depth-.006,paving[(i*7+j+4)%4]);
+      }
+      if (i%3===2) {
+        put(0,.004,.38,.012,.38,0x516781,Math.PI/4);
+        put(0,.012,.19,.012,.19,0xfad185,Math.PI/4);
+      }
+      for (const side of [-1,1]) {
+        put(side*2.18,.13,.36,.57,depth,0x65727e);
+        put(side*2.18,.44,.43,.105,depth+.01,0xb6c2bc);
+        put(side*2.07,-.53,.58,.42,depth+.09,0x737d87);
+        put(side*1.88,.004,.056,.015,depth,0xa68a56);
+        if (i%5===0) {
+          put(side*2.19,.42,.46,.78,.52,0x8696a3);
+          put(side*2.19,.8,.55,.13,.61,0xc5c9c4);
+          put(side*2.19,.68,.49,.067,.54,0xe7bc74);
+        }
       }
     }
 
@@ -430,7 +471,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         addTorch(sx, py, pz);
       }
     }
-    scene.add(bridgeGroup);
+
 
     // 6. Real Sculpted Stone Ruins around Boss Courtyard (z around -20)
     if (pack.columns.length > 0) {
@@ -456,8 +497,6 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     }
 
     // Broken courses of dressed stone around the courtyard. The gaps are wide enough to dodge through.
-    const blocks: THREE.Matrix4[] = [];
-    const tones: THREE.Color[] = [];
     for (const [cx, cz, yaw] of [[-8, -27, 0.3], [8, -27, -0.3], [-12, -19, 1.25]]) {
       for (let col = 0; col < 6; col++) {
         const rows = [2, 3, 4, 4, 3, 1][col];
@@ -475,8 +514,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         }
       }
     }
-    const masonry = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 1, 0.07),
-      new THREE.MeshLambertMaterial({ map: stoneTex }), blocks.length);
+    const masonry = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 1, 0.045),
+      new THREE.MeshLambertMaterial({ name: 'Rock', map: stoneTex }), blocks.length);
     blocks.forEach((matrix, i) => { masonry.setMatrixAt(i, matrix); masonry.setColorAt(i, tones[i]); });
     masonry.castShadow = masonry.receiveShadow = true;
     scene.add(masonry);
@@ -499,7 +538,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         tree.rotation.y = rand() * Math.PI * 2;
         tree.scale.setScalar(loc.s);
         scene.add(tree);
-        leafSprays.collect(tree, identity, true, 4);
+        leafSprays.collect(tree, identity, true, lowQuality ? 4 : 7);
+        landscape.tree(tree,loc.s,true);
         obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
       }
     }
@@ -520,7 +560,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       tree.rotation.y = rand() * Math.PI * 2;
       tree.scale.setScalar(sc);
       scene.add(tree);
-      leafSprays.collect(tree, identity, false, 2);
+      leafSprays.collect(tree, identity, false, lowQuality ? 2 : 4);
+      landscape.tree(tree,sc,false);
       obstacles.push({ x: tx, z: tz, radius: 0.8 * sc });
     }
   }
@@ -554,7 +595,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         tree.rotation.y = rand() * Math.PI * 2;
         tree.scale.setScalar(loc.s);
         scene.add(tree);
-        leafSprays.collect(tree, identity, true, 4);
+        leafSprays.collect(tree, identity, true, lowQuality ? 4 : 7);
+        landscape.tree(tree,loc.s,true);
         obstacles.push({ x: loc.x, z: loc.z, radius: 0.85 * loc.s });
       }
     }
@@ -571,7 +613,20 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       forest[i % forest.length].push({ pos:new THREE.Vector3(x,getTerrainOnlyHeight(x,z)-0.22,z), rotY:rand()*6.28, scale });
       obstacles.push({x,z,radius:0.52*scale});
     }
-    forest.forEach((trees,i) => scatterInstancedModel(scene,pack.trees[i],trees,true));
+    forest.forEach((trees,i) => scatterInstancedModel(scene,pack.trees[i],trees,true,near(58)));
+    if (lowQuality) {
+      // Preserve the distant treeline without submitting full branch geometry.
+      const silhouette = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.13,.27,4,5),
+        new THREE.MeshLambertMaterial({color:0x765140}));
+      trunk.position.y = 2;
+      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(2.64,0),
+        new THREE.MeshLambertMaterial({color:0x669260}));
+      crown.position.y = 4.65;
+      crown.scale.y = .82;
+      silhouette.add(trunk,crown);
+      scatterInstancedModel(scene,silhouette,forest.flat(),false,{updates,distance:58,distant:true});
+    }
   }
 
   // 8. Real Sculpted Mossy Rocks & Rim Boulders
@@ -612,6 +667,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       scatterInstancedModel(scene, pack.rocks[i], rockTransforms[i], true);
       const size = new THREE.Box3().setFromObject(pack.rocks[i]).getSize(new THREE.Vector3());
       for (const rock of rockTransforms[i]) {
+        landscape.stones(rock.pos.x,rock.pos.z,Math.min(size.x,size.z)*rock.scale*.42);
         obstacles.push({ x: rock.pos.x, z: rock.pos.z, radius: Math.min(size.x, size.z) * rock.scale * 0.42 });
       }
     }
@@ -639,6 +695,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       scatterInstancedModel(scene, pack.bushes[i], bushTransforms[i], true);
       const transform = new THREE.Object3D();
       for (const bush of bushTransforms[i]) {
+        landscape.shade(bush.pos.x,bush.pos.z,bush.scale*1.88,.54);
         transform.position.copy(bush.pos);
         transform.rotation.y = bush.rotY;
         transform.scale.setScalar(bush.scale);
@@ -668,7 +725,7 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       });
     }
     for (let i = 0; i < pack.grassTufts.length; i++) {
-      scatterInstancedModel(scene, pack.grassTufts[i], grassTransforms[i], false);
+      scatterInstancedModel(scene, pack.grassTufts[i], grassTransforms[i], false, near(28));
     }
   }
 
@@ -688,9 +745,16 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
         scale: 0.7 + rand() * 0.55,
       });
     }
-    scatterInstancedModel(scene, pack.flowers[0], flowerTransforms, false);
+    scatterInstancedModel(scene, pack.flowers[0], flowerTransforms, false, near(36));
   }
 
+  if (city || onPeak || timeless) {
+    for (const o of obstacles) {
+      if (o.radius < .7) continue;
+      landscape.shade(o.x,o.z,o.radius+1.45,.34);
+    }
+  }
+  const wind = landscape.add(scene,topGeo);
   // 10. Distant Horizon Mountains + Floating Islands + Clouds
   const mtnMat = createToonMaterial(0x647d96);
   for (let i = 0; i < (onPeak || timeless ? 0 : 16); i++) {
@@ -698,8 +762,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     const dist = city ? 196 + rand() * 32 : 128 + rand() * 35;
     const h = city ? 58 + rand() * 52 : 36 + rand() * 34;
     const rad = city ? 48 + rand() * 24 : 28 + rand() * 22;
-    const ridge = city ? new THREE.ConeGeometry(rad,h,11,5) : new THREE.ConeGeometry(rad,h,7);
-    if (city) {
+    const ridge = new THREE.ConeGeometry(rad,h,14,7);
+    {
       const points = ridge.attributes.position;
       for (let j=0; j<points.count; j++) {
         const x = points.getX(j), y = points.getY(j), z = points.getZ(j);
@@ -805,8 +869,8 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
     sunCol: new THREE.Color(0xfffbeb),
     sunInt: 2.0,
     hemiSky: new THREE.Color(0xe0f2fe),
-    hemiGnd: new THREE.Color(0x4d7c3f),
-    hemiInt: 1.0,
+    hemiGnd: new THREE.Color(0x858291),
+    hemiInt: 1.16,
     cloud: new THREE.Color(0xffffff),
     waterShallow: new THREE.Color(0x83bcad),
     waterDeep: new THREE.Color(0x40858b),
@@ -957,7 +1021,12 @@ export function buildWorld(scene: THREE.Scene, pack: WorldAssetPack, lowQuality 
       else timeOfDay = 0.08;
       applyAtmosphere(timeOfDay);
     },
-    update(dt: number, elapsed: number) {
+    update(dt: number, elapsed: number, viewer: THREE.Vector3) {
+      wind.value = elapsed;
+      if (updates.length && lastViewer.distanceToSquared(viewer) > 4) {
+        lastViewer.copy(viewer);
+        updates.forEach(update => update(viewer));
+      }
       riverUniforms.uTime.value = elapsed;
       skyUniforms.uTime.value = elapsed;
       if (!timeless) timeOfDay = (timeOfDay + dt * cycleSpeed) % 1;

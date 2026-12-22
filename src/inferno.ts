@@ -606,7 +606,7 @@ export function buildInferno({ scene, obstacles, lanternLights, lava }: Site): I
   scene.add(crater);
 
   {
-    const rock = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: getToonGradientMap() });
+    const rock = new THREE.MeshToonMaterial({ name: 'Basalt', vertexColors: true, gradientMap: getToonGradientMap() });
     const shapes = [71, 72, 73].map((seed) => {
       const r = randomSource(seed), batch = new Batch();
       for (let i = 0; i < 5; i++) {

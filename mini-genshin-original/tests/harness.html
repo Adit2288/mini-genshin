@@ -1,0 +1,30 @@
+<!doctype html><html><body style="margin:0;background:#172736"><canvas id="view"></canvas><div id="ui"></div>
+<script type="module">
+import * as THREE from 'three';
+import { loadAllGameAssets } from '../src/assets.ts';
+import { PlayerController } from '../src/player.ts';
+import { EnemyManager } from '../src/enemies.ts';
+import { buildCharacterClips } from '../src/characterMotions.ts';
+import { ATTACKS } from '../src/combat.ts';
+const assets = await loadAllGameAssets();
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x172736);
+scene.add(new THREE.HemisphereLight(0xe5f3ff,0x4c414f,2.5));
+const light = new THREE.DirectionalLight(0xffe9d4,3);light.position.set(-2,4,3);scene.add(light);
+const renderer = new THREE.WebGLRenderer({canvas:document.querySelector('#view'),antialias:true});renderer.setSize(900,650);
+const camera = new THREE.PerspectiveCamera(32,900/650,0.01,100); camera.position.set(3,1.9,4.2);camera.lookAt(0,0.95,0);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(20,20), new THREE.MeshStandardMaterial({color:0x314a5b,roughness:1}));floor.rotation.x=-Math.PI/2;scene.add(floor);
+const vfx = new Proxy({}, {get:(_,key)=>key==='spawnShuriken' ? (...args)=>events.push({projectile:args[0].toArray(),damage:args[3]}) : ()=>{}});
+const events=[];
+const player = new PlayerController(scene,assets);
+const manager = new EnemyManager(scene,document.querySelector('#ui'),assets);
+for(const enemy of manager.enemies) enemy.group.visible=false;
+const clips=buildCharacterClips(assets.heroVrm);
+function pose(key,time=0){
+ player.mixer.stopAllAction(); player.position.set(0,0,0); player.group.rotation.set(0,0,0);
+ const action=player.mixer.clipAction(clips[key]);action.reset().setLoop(THREE.LoopOnce,1).play();player.mixer.setTime(time);
+ assets.heroVrm.update(0);scene.updateMatrixWorld(true); renderer.render(scene,camera);
+}
+window.harness={player,manager,assets,scene,camera,renderer,vfx,events,THREE,ATTACKS,clips,pose};
+pose('idle',0.2);
+window.ready=true;
+</script></body></html>

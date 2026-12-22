@@ -12,6 +12,9 @@ type Height = (x: number, z: number) => number;
 class Kit {
   parts = new Map<THREE.BufferGeometry, { matrix: THREE.Matrix4; color: number }[]>();
   cube = new THREE.BoxGeometry();
+  courses = new THREE.BoxGeometry();
+  shingles = new THREE.BoxGeometry();
+  turret = new THREE.CylinderGeometry(.5,.5,1,20);
   round = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
   cone = new THREE.ConeGeometry(0.5, 1, 12);
   gem = new THREE.OctahedronGeometry(0.5);
@@ -36,13 +39,19 @@ class Kit {
   }
 
   box(color: number, x: number, y: number, z: number, w: number, h: number, d: number, roll = 0) {
-    this.part(this.cube, color, x, y, z, w, h, d, roll);
+    const masonry = (color === stone || color === pale) && h > 1.7 && Math.max(w,d) > .65;
+    this.part(masonry ? this.courses : this.cube, color, x, y, z, w, h, d, roll);
   }
 
   finish(parent: THREE.Object3D, lit = false) {
     const material = lit ? new THREE.MeshBasicMaterial() : new THREE.MeshLambertMaterial();
     for (const [geometry, parts] of this.parts) {
-      const mesh = new THREE.InstancedMesh(geometry, material, parts.length);
+      let finish = material;
+      if (geometry === this.courses || geometry === this.turret || geometry === this.shingles) {
+        finish = material.clone();
+        finish.name = geometry === this.shingles ? 'Shingles' : 'Ashlar';
+      }
+      const mesh = new THREE.InstancedMesh(geometry, finish, parts.length);
       parts.forEach(({ matrix, color }, i) => {
         mesh.setMatrixAt(i, matrix);
         mesh.setColorAt(i, new THREE.Color(color));
@@ -79,6 +88,10 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
     part(kit.cone, color, x, bottom + h/2, z, width, h, width);
     part(kit.round, dark, x, bottom, z, width, 0.23, width);
     part(kit.round, gold, x, bottom + h, z, 0.10, 1.6, 0.10);
+    for (let j=1;j<=3;j++) {
+      const d=width*(1-j*.21)+.12;
+      part(kit.round, j===1 ? gold : dark, x, bottom+h*j*.21, z, d,.097,d);
+    }
     part(kit.gem, gold, x, bottom + h + 0.74, z, 0.5, 0.8, 0.5);
     box(teal, x + 0.75, bottom + h + 0.28, z, 1.5, 0.47, 0.08);
   }
@@ -94,7 +107,7 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
     part(roofCore, plaster, 0, y, 0, width, rise, depth);
     for (const side of [-1, 1]) {
       const slope = -side * Math.atan2(rise, width/2);
-      box(roof, side * width * 0.26, y + rise * 0.48, 0, width * 0.8, 0.23, depth + 1.15, slope);
+      part(kit.shingles, roof, side * width * 0.26, y + rise * 0.48, 0, width * 0.8, 0.23, depth + 1.15, slope);
       box(timber, side * width * 0.26, y + rise * 0.48, depth/2 + 0.58, width * 0.81, 0.28, 0.16, slope);
       for (let j = 1; j < 5; j++) {
         box(roof, side * width * j * 0.11, y + rise * (1 - j * 0.22) + 0.14, 0, 0.1, 0.12, depth + 1.1);
@@ -102,6 +115,74 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
     }
     box(dark, 0, y + rise, 0, 0.29, 0.3, depth + 1.35);
   }
+
+  function joinery(w: number, h: number, n: number) {
+    const trim = n % 3 === 0 ? 0x457c79 : n % 3 === 1 ? 0x485a78 : 0x934737;
+    const front = 3.17;
+    const flowers = [0xf67372, 0xffbf56, 0xbb92de, 0xffddcb];
+    // The attic window and the bargeboards sit under the projecting roof.
+    const cy = h + 1.02;
+    part(kit.round, dark, 0, cy, front, 1.32, .15, 1.32, 0, PI/2);
+    lamps.part(lamps.round, 0xffbc61, 0, cy, front+.09, .94, .06, .94, 0, PI/2);
+    part(kit.ring, gold, 0, cy, front+.14, 1.13, 1.13, 1.13);
+    for (const sign of [-1,1]) {
+      box(timber, 0, cy, front+.15, .08, .98, .08, sign*PI/4);
+      // Posts, iron straps, recessed door panels and a brass threshold.
+      box(timber, sign*.79, 1.28, 3.26, .18, 2.62, .24);
+      box(pale, sign*.79, .24, 3.28, .27, .48, .29);
+      for (const y of [.59,1.65]) {
+        box(0x233541, sign*.315, y, 3.29, .53, .85, .09);
+        box(trim, sign*.315, y, 3.35, .42, .72, .06);
+        box(dark, sign*.57, y+.26, 3.395, .29, .062, .04);
+      }
+      for (const side of [-1,1]) {
+        // Secondary windows used to be flat yellow rectangles in the alleys.
+        const u = sign*(w/2+.17);
+        for (const wy of [1.76, h-1.5]) {
+          box(timber, u, wy, side*.49, .13, 1.56, .09);
+          box(timber, u, wy+side*.24, 0, .15, .07, 1.04);
+        }
+        box(timber, u, h*.68, side*1.86, .14, h*.56, .17);
+        box(timber, u, 1.78, side*1.64, .15, .15, 3.18, 0);
+        part(kit.cube, timber, u, h*.5+1.47, side*1.57, .16, 3, .16, 0, side*.75);
+      }
+      // Louvered shutters, corbels and trailing flowers under the upper sill.
+      const wx = sign*w*.335, y = h-1.5;
+      for (const side of [-1,1]) {
+        const sx = wx+side*.805;
+        box(trim, sx, y, 3.105, .32, 1.59, .14);
+        for (let j=-2;j<=2;j++) box(0x332f37,sx,y+.235*j,3.184,.265,.044,.05);
+        box(timber, wx+side*.49, y-1.28, 3.26, .14, .64, .17);
+        part(kit.cube, timber, wx+side*.49, y-1.35, 3.43, .115, .61, .11, 0, .65);
+      }
+      box(0x573332, wx,y-.93,3.43,1.55,.29,.53);
+      box(0xa96843, wx,y-.8,3.43,1.63,.09,.59);
+      box(0x405b33, wx,y-.71,3.45,1.44,.14,.46);
+      for (let k=-3;k<=3;k++) {
+        const base = y-.63 + .065*sin(k*3.7+n);
+        part(kit.gem, k%2 ? 0x639043 : 0x7da353, wx+k*.21, base-.07, 3.62, .38, .39, .36, k);
+        part(kit.gem, flowers[(k+4+n)%4], wx+k*.2, base+.075, 3.72, .21, .21, .21, k);
+        if (k%3 === 0) part(kit.gem,0x558448,wx+k*.2,base-.31,3.74,.19,.56,.19,k*.09);
+      }
+    }
+    box(dark,0,2.49,3.25,1.95,.21,.31);
+    box(gold,0,2.45,3.43,.62,.077,.052);
+    box(stone,0,.066,3.42,2.05,.18,.63);
+    part(kit.ring,gold,.41,1.08,3.43,.24,.24,.24);
+    for (let i=-2;i<=2;i++) box(timber,i*.205,2.24,3.285,.052,.19,.06);
+    lamps.box(0xffc074,0,2.24,3.247,1.18,.2,.04);
+    // Frame the rear gable for views from the outer path.
+    box(timber,0,h/2,-3.05,.22,h,.15);
+    for (const side of [-1,1]) {
+      const x = side*w*.265;
+      box(dark,x,h-1.47,-3.06,1.32,1.62,.18);
+      lamps.box(0xffca73,x,h-1.47,-3.17,1.09,1.37,.06);
+      box(timber,x,h-1.47,-3.22,.09,1.44,.06);
+      box(timber,x,h-1.27,-3.22,1.16,.09,.06);
+      box(timber,x,h-2.32,-3.24,1.51,.16,.46);
+    }
+  }
+
 
   function house(x: number, z: number, yaw: number, n: number) {
     at(x, z, yaw);
@@ -128,30 +209,43 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
     }
     box(timber, 0, 1.25, 3.11, 1.65, 2.5, 0.18);
     box(0x36535b, 0, 1.17, 3.23, 1.36, 2.34, 0.1);
-    box(gold, 0.43, 1.14, 3.33, 0.12, 0.12, 0.13);
+    box(gold, 0.41, 1.18, 3.405, 0.09, 0.09, 0.10);
     gable(w, 6, h, roof, plaster);
+    joinery(w, h, n);
     box(timber, 0, h + w*0.22, 3.06, 0.18, w*0.46, 0.15);
     box(stone, w*0.28, h+1.6, -1.35, 0.74, 3.6, 0.8);
     box(dark, w*0.28, h+3.4, -1.35, 0.94, 0.25, 1);
     if (n % 3 !== 0) for (let j = -3; j <= 3; j++) {
       const c = j%2 ? pale : n%2 ? teal : tile;
       part(kit.cube, c, j*0.58, 2.81, 3.74, 0.58, 0.1, 1.55, 0, 0.25);
-      box(c, j*0.58, 2.47, 4.47, 0.58, 0.32, 0.09);
+      box(c, j*.58, 2.5, 4.47, .58, .26, .09);
+      part(kit.round,c,j*.58,2.38,4.47,.58,.09,.36,0,PI/2);
+      box(gold,j*.58,2.62,4.53,.58,.042,.04);
     }
   }
 
   function tower(x: number, z: number, h: number, r: number) {
     at(x, z);
     obstacles.push({x, z, radius:r, blocksCamera:true});
-    part(kit.round, stone, 0, h/2-1, 0, r*2, h+2, r*2);
+    part(kit.turret, stone, 0, h/2-1, 0, r*2, h+2, r*2);
     for (const y of [0.5, h*0.58, h-1, h]) part(kit.round, pale, 0, y, 0, 2*r+0.55, 0.36, 2*r+0.55);
     for (let i = 0; i < 8; i++) {
       const angle = i * PI/4;
       part(kit.cube, dark, sin(angle)*r, h-2.2, cos(angle)*r, 0.44, 1.48, 0.16, 0, 0, angle);
     }
     spire(0, h+0.2, 0, r*2.55, h*0.61, blue);
-    box(teal, 0, h*0.43, r, 1.45, 4.8, 0.1);
-    box(gold, 0, h*0.43, r+0.07, 0.75, 0.75, 0.08, PI/4);
+    for (let i=0; i<12; i++) {
+      const a = i*PI/6;
+      part(kit.cube,pale,sin(a)*r,h-.57,cos(a)*r,.36,.72,.55,0,0,a);
+    }
+    box(0x164550, 0, h*.43, r-.03, 1.62, 4.92, .13);
+    box(teal, 0, h*.43, r+.04, 1.45, 4.8, .1);
+    for (const sign of [-1,1]) {
+      box(gold,sign*.63,h*.43,r+.105,.045,4.8,.045);
+      box(gold,0,h*.43+sign*1.71,r+.12,.24,.24,.035,PI/4);
+    }
+    part(kit.ring,gold,0,h*.43,r+.12,1.16,1.16,1);
+    box(gold, 0, h*0.43, r+0.13, 0.75, 0.75, 0.08, PI/4);
   }
 
   function mill(x: number, z: number, yaw: number) {
@@ -236,6 +330,10 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
     box(stone,side*2.48,3.36,8.21,0.54,6.75,0.74);
     box(pale,side*1.28,7.3,8.3,3.48,0.56,0.86,-side*0.6);
     box(gold,side*1.3,6.92,8.3,3.12,0.15,0.82,-side*0.6);
+    for (let j=0;j<5;j++) {
+      box(pale,side*6,2.12+j*3.24,9.86,3.86,.105,.15);
+      box(gold,side*6,18.94,10, .084,2.42,.09, (j-2)*.29);
+    }
     box(teal,side*3.48,4.7,8.17,0.94,6.55,0.2);
     box(gold,side*3.48,4.8,8.3,0.65,0.65,0.12,PI/4);
     for (let i=0;i<4;i++) box(stone,side*7.18,6.8,4-i*4,1,14,1.2);
@@ -243,6 +341,8 @@ export function buildWindhaven(scene: THREE.Scene, obstacles: Obstacle[], ground
   part(kit.ring, gold, 0, 12, 8.3, 6.4, 6.4, 6.4);
   for (let i=0;i<12;i++) {
     const a = i*PI/6;
+    box(gold,sin(a)*1.57,12+cos(a)*1.57,8.53,.095,3.08,.13,-a);
+    part(kit.ring,pale,sin(a)*3.42,12+cos(a)*3.42,8.32,.54,.54,1.4);
     lamps.part(lamps.gem, i%2 ? 0x60cbeb : 0xffac53, sin(a)*1.75,12+cos(a)*1.75,8.35,0.88,2.6,0.25,-a);
   }
   spire(0, 21, -4, 7.5, 17, blue);

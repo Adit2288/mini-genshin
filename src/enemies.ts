@@ -3,10 +3,11 @@ import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
 import { RetargetedVrmClips } from './retarget';
 import { buildCharacterClips, buildKnightReactions, LOOPING_MOTIONS, MotionKey } from './characterMotions';
+import { EnemyNavigation, bodyRadius, dryFooting } from './navigation';
 import type { Obstacle } from './world';
 type EnemyMotion = MotionKey | keyof RetargetedVrmClips;
 import { createToonMaterial } from './toon';
-import { getActiveMap, getBridgeDeckHeight, getGroundHeight, getRiverCenterZ, INFERNO, lavaExit, lavaShore, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
+import { getActiveMap, getBridgeDeckHeight, getGroundHeight, INFERNO, lavaExit, lavaShore, riverDepth, WATER_LEVEL, ISLAND_RADIUS } from './world';
 import { ActiveHitEvent, PlayerController } from './player';
 import { VfxSystem } from './vfx';
 import { buildSlime, buildWarden, Slime } from './minions';
@@ -123,7 +124,7 @@ export class EnemyManager {
   private onBossSlamShake?: () => void;
   private hazards: Hazard[] = [];
   private firstVillain?: VillainId;
-  private obstacles: Obstacle[] = [];
+  private navigation: EnemyNavigation;
   /** Announces a villain's ultimate. */
   onUltimate?: (id: UltimateId) => void;
   onShake?: (strength: number) => void;
@@ -134,13 +135,15 @@ export class EnemyManager {
     assets: LoadedGameAssets,
     onWaveCleared?: (clearedWave: number) => void,
     onBossSlamShake?: () => void,
-    firstVillain?: VillainId
+    firstVillain?: VillainId,
+    private obstacles: Obstacle[] = []
   ) {
     this.scene = scene;
     this.uiLayer = uiLayer;
     this.assets = assets;
     this.onWaveCleared = onWaveCleared;
     this.onBossSlamShake = onBossSlamShake;
+    this.navigation = new EnemyNavigation(obstacles);
     this.firstVillain = firstVillain;
     this.spawnWave(1);
   }
@@ -232,7 +235,10 @@ export class EnemyManager {
   }
 
   resolveCollisions(player: PlayerController, obstacles: Obstacle[]): void {
-    this.obstacles = obstacles;
+    if (this.obstacles !== obstacles) {
+      this.obstacles = obstacles;
+      this.navigation = new EnemyNavigation(obstacles);
+    }
     const alive = this.enemies.filter(e => !e.dead);
     const separate = (a: THREE.Vector3, b: THREE.Vector3, radius: number, share: number) => {
       let dx = a.x - b.x, dz = a.z - b.z;
@@ -249,10 +255,24 @@ export class EnemyManager {
       const e = alive[i];
       if (Math.abs(e.position.y - player.position.y) < 1.8) separate(e.position, player.position, e.radius + 0.4, 0.65);
       for (let j = i + 1; j < alive.length; j++) separate(e.position, alive[j].position, (e.radius + alive[j].radius) * 0.85, 0.5);
-      for (const o of obstacles) {
-        const limit = e.radius * 0.7 + o.radius;
-        if (Math.abs(e.position.x - o.x) < limit && Math.abs(e.position.z - o.z) < limit)
-          separate(e.position, new THREE.Vector3(o.x, 0, o.z), limit, 1);
+      // A correction against one wall can overlap its neighbour in a corner.
+      for (let pass = 0; pass < 3; pass++) {
+        let moved = false;
+        for (const o of obstacles) {
+          const limit = bodyRadius(e) + o.radius;
+          const dx = e.position.x - o.x, dz = e.position.z - o.z;
+          if (dx*dx + dz*dz >= limit*limit) continue;
+          const distance = Math.hypot(dx,dz);
+          e.position.x = o.x + (distance ? dx/distance : 1) * (limit + .001);
+          e.position.z = o.z + (distance ? dz/distance : 0) * (limit + .001);
+          moved = true;
+        }
+        if (!moved) break;
+      }
+      // A neighbour can push a pursuing enemy off a bridge after its AI step.
+      if (e.gait && !dryFooting(e.position.x, e.position.z) && dryFooting(e.gait.x, e.gait.z)) {
+        e.position.x = e.gait.x;
+        e.position.z = e.gait.z;
       }
       // Only slimes can stand the lava.
       if (e.type !== 'slime' && lavaShore(e.position.x, e.position.z) < 0 && getBridgeDeckHeight(e.position.x, e.position.z) === null) {
@@ -732,7 +752,7 @@ export class EnemyManager {
     if (player.isDefeated || Math.abs(player.position.y - enemy.position.y) > 1.8) return false;
     const delta = player.position.clone().sub(enemy.position);
     delta.y = 0;
-    if (delta.length() > range) return false;
+    if (delta.length() > range || !this.navigation.clear(enemy.position, player.position, .1, false)) return false;
     if (arc <= -1 || delta.lengthSq() < 0.001) return true;
     const forward = new THREE.Vector3(Math.sin(enemy.group.rotation.y), 0, Math.cos(enemy.group.rotation.y));
     return delta.normalize().dot(forward) >= arc;
@@ -902,12 +922,13 @@ export class EnemyManager {
     const side = new THREE.Vector3(Math.sin(player.facingYaw), 0, Math.cos(player.facingYaw)).multiplyScalar(-2.3);
     let x = player.position.x + side.x;
     let z = player.position.z + side.z;
-    // Never reappear in deep water: use the other side, or stay put.
-    if (riverDepth(x, z) > 0.8) {
+    const safe = () => Math.hypot(x,z) <= ISLAND_RADIUS - 3 &&
+      this.navigation.clear({x,z}, {x,z}, bodyRadius(e), true);
+    if (!safe()) {
       x = player.position.x - side.x;
       z = player.position.z - side.z;
     }
-    if (riverDepth(x, z) <= 0.8) e.position.set(x, getGroundHeight(x, z), z);
+    if (safe()) e.position.set(x, getGroundHeight(x, z), z);
     vfx.spawnParticles(e.position.clone().add(chest), color, 18, 6);
   }
 
@@ -1030,7 +1051,7 @@ export class EnemyManager {
         return;
       }
       e.state = 'recover';
-      e.stateTimer = spec.recovery;
+      e.stateTimer = spec.recovery * (boss ? .8 : .86);
       if (move === 'hammer' || move === 'slam' || move === 'scythe') {
         e.followThrough = move === 'hammer' ? .51 : .28;
         const action = e.currentClip && e.actions?.[e.currentClip];
@@ -1050,12 +1071,13 @@ export class EnemyManager {
         e.followThrough = Math.max(0, e.followThrough-dt);
         if (!e.followThrough) this.playEnemyClip(e, boss ? 'guard' : 'idle', .22);
       }
-      if (e.stateTimer <= 0) { e.state = 'chase'; e.attackCooldown = 0.38; }
+      if (e.stateTimer <= 0) { e.state = 'chase'; e.attackCooldown = boss ? .14 : .22; }
       return;
     }
     const attackNumber = e.attackCount ?? 0;
-    const inReach = dist <= 3.0;
-    const atRange = dist >= 4 && dist < (boss ? 14 : 8);
+    const inReach = dist <= 3 && this.navigation.clear(e.position, player.position, .12, false);
+    const atRange = dist >= 4 && dist < (boss ? 15 : 8) && e.attackCooldown <= 0 &&
+      this.navigation.clear(e.position, player.position, bodyRadius(e), true);
     if (e.attackCooldown <= 0 && (inReach || atRange)) {
       const signature = boss ? e.villain?.signature : null;
       // Every third attack (every second one once awakened) is the villain's signature.
@@ -1074,35 +1096,32 @@ export class EnemyManager {
 
     const gait = e.gait!;
     const map = getActiveMap();
-    const range = map === 'windhaven' ? (boss ? 22 : 16) : map === 'enkanomiya' ? 34 : map === 'inferno' ? (boss ? 26 : 30) : 28;
+    const range = map === 'windhaven' ? (boss ? 27 : 21) : map === 'enkanomiya' ? 37 : map === 'inferno' ? 32 : 31;
     const pursuing = dist < range && !inReach && (e.rootTimer ?? 0) <= 0;
-    if (pursuing) {
-      const bank = e.position.z - getRiverCenterZ(e.position.x);
-      const targetBank = player.position.z - getRiverCenterZ(player.position.x);
-      const approach = map === 'windhaven' ? 13.6 : map === 'enkanomiya' ? 8.8 : map === 'inferno' ? 8.2 : 6.3;
-      // Approach the near end before crossing. Stay in the bridge lane until
-      // the far bank, even when the player is running diagonally away.
-      if (bank * targetBank < 0 && Math.abs(e.position.x) > 1.5) {
-        dir.set(-e.position.x, 0, getRiverCenterZ(0)+Math.sign(bank)*approach-e.position.z).normalize();
-      } else if (Math.abs(bank) < approach && Math.abs(e.position.x) < 1.8 && Math.abs(targetBank) > approach) {
-        dir.set(-e.position.x, 0, getRiverCenterZ(0)+Math.sign(targetBank)*(approach+.15)-e.position.z).normalize();
-      }
-    }
+    const target = pursuing ? this.navigation.steer(e, player.position, this.animTime) : player.position;
+    const detour = target !== player.position;
+    if (detour) dir.set(target.x - e.position.x, 0, target.z - e.position.z).normalize();
     const desired = Math.atan2(dir.x,dir.z);
     const delta = desired-e.group.rotation.y;
     const turn = Math.atan2(Math.sin(delta),Math.cos(delta));
-    const limit = (boss ? 5.3 : 3.65)*dt;
+    const limit = (boss ? 5.85 : 4.65)*dt;
     e.group.rotation.y += THREE.MathUtils.clamp(turn,-limit,limit);
-    const maxSpeed = boss ? e.villain?.speed ?? 3.6 : 2.9;
-    const pace = pursuing ? maxSpeed * Math.max(0,Math.cos(turn)) * THREE.MathUtils.smoothstep(dist,2.42,4.6) : 0;
+    const maxSpeed = boss ? (e.villain?.speed ?? 3.6) * 1.18 : 3.45;
+    const pace = pursuing && target !== e.position ? maxSpeed * Math.max(0, Math.cos(turn)) *
+      (detour ? 1 : THREE.MathUtils.smoothstep(dist, 2.1, 4.2)) : 0;
     const change = (pace < gait.speed ? 13 : boss ? 9.4 : 6.8) * dt;
     gait.speed += THREE.MathUtils.clamp(pace - gait.speed,-change,change);
     if ((e.rootTimer ?? 0) > 0) gait.speed = 0;
     const travelled = Math.hypot(e.position.x-gait.x, e.position.z-gait.z);
     if (gait.speed > .01) {
       e.state = 'chase';
-      e.position.x += Math.sin(e.group.rotation.y) * gait.speed * dt;
-      e.position.z += Math.cos(e.group.rotation.y) * gait.speed * dt;
+      // Follow the clear segment even while the body finishes turning.
+      if (detour) e.position.addScaledVector(dir, Math.min(gait.speed * dt,
+        Math.hypot(target.x - e.position.x, target.z - e.position.z)));
+      else {
+        e.position.x += Math.sin(e.group.rotation.y) * gait.speed * dt;
+        e.position.z += Math.cos(e.group.rotation.y) * gait.speed * dt;
+      }
     }
 
     // Actual displacement after collisions drives the gait. Do not run in place
@@ -1204,7 +1223,10 @@ export class EnemyManager {
     for (const e of this.enemies) {
       if (e.dead) continue;
       if (e.knockVelocity) {
-        e.position.addScaledVector(e.knockVelocity, dt);
+        const dx = e.knockVelocity.x * dt, dz = e.knockVelocity.z * dt;
+        if (e.type === 'slime' || dryFooting(e.position.x + dx, e.position.z + dz)) {
+          e.position.addScaledVector(e.knockVelocity, dt);
+        }
         e.knockVelocity.multiplyScalar(Math.exp(-12 * dt));
       }
       const rooted = (e.rootTimer ?? 0) > 0;
@@ -1295,11 +1317,11 @@ export class EnemyManager {
             player.takeDamage(185, vfx, e.position);
             e.state = 'recover';
             e.stateTimer = 0.6;
-            e.attackCooldown = 2.0;
+            e.attackCooldown = 1.55;
           } else if (e.stateTimer <= 0) {
             e.state = 'recover';
             e.stateTimer = 0.5;
-            e.attackCooldown = 2.0;
+            e.attackCooldown = 1.55;
           }
         } else if (e.state === 'recover') {
           e.stateTimer -= dt;
@@ -1307,18 +1329,20 @@ export class EnemyManager {
           if (e.stateTimer <= 0) e.state = 'chase';
         } else {
           e.visualRoot.scale.set(1 + (1 - hop) * 0.14, 0.88 + hop * 0.24, 1 + (1 - hop) * 0.14);
-          if (dist < 17 && dist > 2.6) {
-            e.position.addScaledVector(toPlayer, (1.4 + hop * 4.8) * dt);
-            // Spit Hydro Orb from mid-range!
-            if (dist > 5.0 && dist < 13.0 && e.attackCooldown <= 0) {
+          const close = dist <= 2.8 && this.navigation.clear(e.position, player.position, .12, false);
+          if (dist < 21 && !close) {
+            const target = this.navigation.steer(e, player.position, this.animTime);
+            toPlayer.set(target.x - e.position.x, 0, target.z - e.position.z).normalize();
+            e.position.addScaledVector(toPlayer, (1.75 + hop * 5.3) * dt);
+            if (target === player.position && dist > 5 && dist < 13 && e.attackCooldown <= 0) {
               sound.playWater('stroke',0,e.position);
-              e.attackCooldown = 3.1;
+              e.attackCooldown = 2.55;
               for (const angle of [-0.22, 0, 0.22]) {
                 const direction = toPlayer.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
                 vfx.spawnEnemyOrb(e.position, direction, ULTIMATES[e.ultimateId].color, 140, checkOrbHitPlayer);
               }
             }
-          } else if (dist <= 3.0 && e.attackCooldown <= 0) {
+          } else if (close && e.attackCooldown <= 0) {
             e.state = 'windup';
             e.stateTimer = 0.48;
           }
@@ -1340,7 +1364,7 @@ export class EnemyManager {
         this.updateElite(e, player, dist, toPlayer, dt, vfx, checkOrbHitPlayer);
         e.gait!.x = fromX;
         e.gait!.z = fromZ;
-        if (riverDepth(e.position.x, e.position.z) > 0.8) {
+        if (!dryFooting(e.position.x, e.position.z)) {
           e.position.x = fromX;
           e.position.z = fromZ;
         }
