@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import { flyingArrow, petals } from './archery';
 import { Pose, poseClip } from './characterMotions';
+import { RisingStones, ThunderLanding, Upheaval } from './heavy';
 import type { HeroId } from './heroes';
 import type { PlayerController } from './player';
 import { sound } from './audio';
@@ -18,6 +19,9 @@ interface Line { from: number; to: number; text: string }
 export interface IntroScript {
   title: string;
   color: number;
+  /** Falls out of the sky, walks in, or climbs out of the ground. */
+  enters: 'lands' | 'walks' | 'rises';
+  smile: number;
   /** Seconds until the camera starts back to its place behind the hero. */
   length: number;
   /** When the recording starts, and when the name appears. */
@@ -29,7 +33,7 @@ export interface IntroScript {
 
 export const INTROS: Record<HeroId, IntroScript> = {
   vita: {
-    title: 'The Storm Blade', color: 0x7dd3fc, length: 6.1, speaks: 1.2, named: 3.3,
+    title: 'The Storm Blade', color: 0x7dd3fc, enters: 'lands', smile: 0.45, length: 6.1, speaks: 1.2, named: 3.3,
     lines: [
       { from: 1.25, to: 3.1, text: 'The storm has found you.' },
       { from: 3.25, to: 4.2, text: 'I am Vita.' },
@@ -45,7 +49,7 @@ export const INTROS: Record<HeroId, IntroScript> = {
     ],
   },
   elowen: {
-    title: 'Warden of the Worldtree', color: 0x9dffb4, length: 8.3, speaks: 1.3, named: 4.35,
+    title: 'Warden of the Worldtree', color: 0x9dffb4, enters: 'walks', smile: 0.3, length: 8.3, speaks: 1.3, named: 4.35,
     lines: [
       { from: 1.4, to: 4.05, text: 'The forest remembers every wound.' },
       { from: 4.3, to: 5.75, text: 'I am Elowen…' },
@@ -61,7 +65,41 @@ export const INTROS: Record<HeroId, IntroScript> = {
       { t: 8.3, angle: 1.0, dist: 4.4, height: 0.9, look: 1.9 },
     ],
   },
+  halvar: {
+    title: 'Hammer of the Skyforge', color: 0x8fd4ff, enters: 'lands', smile: 0, length: 7.4, speaks: 1.4, named: 3.2,
+    lines: [
+      { from: 1.4, to: 3.0, text: 'Do you hear the thunder?' },
+      { from: 3.1, to: 4.3, text: 'I am Halvar.' },
+      { from: 4.4, to: 6.4, text: 'The storm answers to me.' },
+    ],
+    camera: [
+      { t: 0, angle: -0.5, dist: 6, height: 0.7, look: 2.6 },
+      { t: 0.8, angle: -0.42, dist: 5, height: 0.6, look: 0.9 },
+      { t: 2, angle: -0.3, dist: 3.2, height: 0.95, look: 1.1 },
+      { t: 3.4, angle: 0.15, dist: 2.3, height: 1.6, look: 1.6 },
+      { t: 4.8, angle: 0.3, dist: 2.1, height: 1.62, look: 1.62 },
+      { t: 5.8, angle: 0.5, dist: 4.2, height: 0.7, look: 1.8 },
+      { t: 7.4, angle: 0.65, dist: 4.6, height: 0.6, look: 1.9 },
+    ],
+  },
+  durgan: {
+    title: 'Axe of the Deep Halls', color: 0xffb35c, enters: 'rises', smile: 0, length: 7.9, speaks: 1.6, named: 3.4,
+    lines: [
+      { from: 1.6, to: 3.2, text: 'Who woke the mountain?' },
+      { from: 3.3, to: 5.0, text: 'Durgan is my name.' },
+      { from: 5.1, to: 7.7, text: 'Mind your knees. I aim low.' },
+    ],
+    camera: [
+      { t: 0, angle: 0.6, dist: 4.8, height: 0.5, look: 0.5 },
+      { t: 1.3, angle: 0.45, dist: 4, height: 0.55, look: 0.8 },
+      { t: 2.6, angle: 0.2, dist: 2.3, height: 1.05, look: 1.1 },
+      { t: 4.6, angle: -0.15, dist: 1.9, height: 1.2, look: 1.16 },
+      { t: 5.6, angle: -0.4, dist: 3.2, height: 0.9, look: 1.05 },
+      { t: 7.9, angle: -0.5, dist: 3, height: 1, look: 1.1 },
+    ],
+  },
 };
+const RISE = { from: 0.45, to: 1.25, depth: 1.9 };
 
 const LANDING = 0.8;
 const WALK = { from: 0.75, to: 1.85, distance: 1.7 };
@@ -251,7 +289,7 @@ export class HeroIntro {
   /** The hero stands to the right while her name is on the left. */
   private aside = 0;
   /** How far the world is dimmed. */
-  get dark(): boolean { return this.player.heroId === 'vita' && this.t < LANDING + 0.35 && !this.leaving; }
+  get dark(): boolean { return this.script.enters === 'lands' && this.t < LANDING + 0.35 && !this.leaving; }
 
   constructor(private readonly player: PlayerController, private readonly vfx: VfxSystem,
     private readonly recording: AudioBuffer | null, private readonly shake: (strength: number) => void) {
@@ -309,6 +347,51 @@ export class HeroIntro {
       }],
       [7.4, () => { this.player.act('idle', 0.4); }],
     ],
+    halvar: [
+      [0, () => {
+        this.player.act('fall', 0);
+        this.stage.hidden = true;
+        this.vfx.addEffect((scene) => new StormLanding(scene, this.home, this.vfx));
+      }],
+      [0.4, () => { this.stage.hidden = false; }],
+      [LANDING, () => {
+        this.player.act('crouch', 0.04);
+        this.shake(0.9);
+        sound.playUltimateImpact(0.9);
+        sound.playThunder(0.7);
+      }],
+      [2.7, () => { this.player.act('poise', 0.45); }],
+      [4.7, () => { this.player.act('vow', 0.35); }],
+      [5.85, () => {
+        // The hammer reaches its highest point, and the sky answers.
+        this.shake(0.5);
+        sound.playThunder(0.9);
+        this.vfx.addEffect((scene) => new ThunderLanding(scene, this.home, 4));
+        this.vfx.spawnLightning(this.player.bladeTip().add(new THREE.Vector3(0.6, 9, 0.4)), this.player.bladeTip(), 0x9be7ff);
+      }],
+    ],
+    durgan: [
+      [0, () => {
+        this.stage.hidden = true;
+        this.player.act('poise', 0);
+        sound.playElement('meteor', 0.5);
+        this.vfx.addEffect((scene) => new RisingStones(scene, this.home, this.player.facingYaw, 0.9, 1.9));
+      }],
+      [RISE.from, () => {
+        this.stage.hidden = false;
+        this.shake(0.6);
+        sound.playUltimateImpact(0.7);
+        this.vfx.addEffect((scene) => new Upheaval(scene, this.home, 3.2, this.vfx, 0.7));
+      }],
+      [5.05, () => { this.player.act('smash', 0.2, 0.8); }],
+      [5.05 + 0.52 / 0.8, () => {
+        this.shake(0.5);
+        sound.playUltimateImpact(0.6);
+        this.vfx.spawnShockwaveRing(this.home, 0xffb35c, 4, 0.45);
+        this.vfx.spawnParticles(this.home.clone().addScaledVector(this.forward, 1.2), 0xffb35c, 20, 7);
+      }],
+      [6.35, () => { this.player.act('poise', 0.4); }],
+    ],
   };
   private get stage() { return this.player.stage!; }
 
@@ -336,7 +419,8 @@ export class HeroIntro {
     const cues = this.cues[this.player.heroId];
     while (this.cue < cues.length && t >= cues[this.cue][0]) cues[this.cue++][1]();
 
-    if (this.player.heroId === 'vita') this.stage.lift = 10 * (1 - clamp01(t / LANDING) ** 2);
+    if (script.enters === 'lands') this.stage.lift = 10 * (1 - clamp01(t / LANDING) ** 2);
+    else if (script.enters === 'rises') this.stage.lift = -RISE.depth * (1 - clamp01((t - RISE.from) / (RISE.to - RISE.from))) ** 2;
     else {
       const left = 1 - clamp01((t - WALK.from) / (WALK.to - WALK.from));
       this.player.position.copy(this.home).addScaledVector(this.forward, -WALK.distance * left);
@@ -349,7 +433,7 @@ export class HeroIntro {
     // Follow the recording; without one, move the lips to the rhythm of the words.
     const syllable = Math.abs(Math.sin((t - (line?.from ?? 0)) * 11)) * (0.65 + 0.35 * Math.sin(t * 5.3));
     this.stage.mouth = this.voice?.playing ? this.voice.level() : line ? syllable * 0.7 : 0;
-    this.stage.smile = clamp01((t - script.named) * 2) * (this.player.heroId === 'vita' ? 0.45 : 0.3);
+    this.stage.smile = clamp01((t - script.named) * 2) * script.smile;
     this.card.classList.toggle('named', t >= script.named);
     if (t >= script.length) this.leave(LEAVE_TIME);
   }

@@ -659,7 +659,12 @@ export class Bow {
 
 // ---------------------------------------------------------------------------
 
-export interface ElfCostume { update(dt: number): void; dispose(): void }
+export interface ElfCostume {
+  update(dt: number): void;
+  dispose(): void;
+  /** Moves a face that is not the avatar's own. Both from 0 to 1. */
+  express?(mouth: number, shut: number): void;
+}
 
 /** Turns the Vita avatar into Elowen. Without textures (tests) only the shapes are added. */
 export function dressElf(vrm: VRM, textures: ElfTextures | null): ElfCostume {

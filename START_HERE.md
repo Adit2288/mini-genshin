@@ -1,6 +1,6 @@
 # Cronic 3.0
 
-Pick Enkanomiya, Windhaven, Sakura Isle, Wisteria Peak or Infernal Abyss. Play as Vita or Elowen. Four bosses rotate across waves.
+Pick Enkanomiya, Windhaven, Sakura Isle, Wisteria Peak or Infernal Abyss. Play as Vita, Elowen, Halvar or Durgan. Four bosses rotate across waves.
 
 ## Run on Windows
 
@@ -34,8 +34,10 @@ Choose one at the top of the start screen. The game remembers your choice.
 | :--- | :--- | :--- |
 | Vita | `vita` | Katana and lightning. 3600 HP, fights up close. |
 | Elowen | `elowen` | Elf with a bow and forest magic. 3000 HP, slightly faster, fights from afar. |
+| Halvar | `halvar` | Thunder warrior with a war hammer. 4000 HP, slightly slower, hits hard and wide. |
+| Durgan | `durgan` | Dwarf with a great axe. 4600 HP, the slowest, very hard to stop. |
 
-Both use the same keys:
+All use the same keys:
 
 | Key | Vita | Elowen |
 | :--- | :--- | :--- |
@@ -46,19 +48,30 @@ Both use the same keys:
 | Q | Tempest Burst | Starfall Rain: six volleys fall on the target. |
 | X | Heavenfall Tempest | Worldtree Ascendant |
 
+| Key | Halvar | Durgan |
+| :--- | :--- | :--- |
+| Click / J | Two swings and a ground smash | Two chops and a ground smash that raises stone |
+| F | Homeward Hammer: hits on the way out and again on the way back. Any other move calls it back at once. | Hatchet Throw: passes through enemies. |
+| E | Thunderfall: leaps and lands with lightning. | Whirling Steel: spins, hitting four times. |
+| R | Stormheart: heals 700. For 8 seconds, hits are electric and 25% stronger. | Stoneskin: heals 900. For 6 seconds, takes 60% less damage. |
+| Q | Tempest Call: five waves of lightning around him. | Earthshaker: stone spikes burst out around him. |
+| X | Wrath of the Skyforge | Mountainbreaker |
+
 Elowen aims at the enemy nearest the middle of the screen, or at the locked target. Her nature attacks make Hydro Slimes bloom, which also hurts enemies beside them.
 
 Stats, cooldowns and names are in `src/heroes.ts`. Elowen's costume and bow are built in `src/elf.ts`, her shooting poses in `src/bowMotions.ts`, and her arrows, vines and tree in `src/archery.ts`. Her textures are made from Vita's by `scripts/build_elf_textures.py`.
 
+Halvar and Durgan's bodies, armour and weapons are built in `src/heavyHeroes.ts`, their swings in `src/heavyMotions.ts`, and their lightning, stone and ultimates in `src/heavy.ts`. How long their R skills last and what they do is `CHARGED` and `STONESKIN` in `src/heroes.ts`.
+
 ### Entrances
 
-Each hero introduces herself when a map starts. Press any key or click to skip. Add `?nointro` to the address to leave it out while testing.
+The hero is introduced in a short scene when a map starts. Press any key or click to skip. Add `?nointro` to the address to leave it out while testing.
 
-Timing, camera and words are in `INTROS` in `src/intro.ts`. The voices are read from `public/voice/vita.mp3` and `public/voice/elowen.mp3`; without a file, the hero speaks in subtitles only.
+Timing, camera and words are in `INTROS` in `src/intro.ts`. The voices are read from `public/voice/<hero>.mp3` (`vita`, `elowen`, `halvar`, `durgan`); without a file, the hero speaks in subtitles only. The times in `INTROS` follow the recordings: a line `t` seconds into the file is heard at `speaks + t`. Halvar's voice is Brian and Durgan's is Callum, stock voices from vidIQ.
 
 ## Controls
 
-F, E, Q and R below describe Vita. See the table above for Elowen.
+F, E, Q and R below describe Vita. See the tables above for the others.
 
 - WASD / arrows: move.
 - Click once in the world to capture the mouse. Move it to look around. Hold W to steer as you turn.
@@ -139,6 +152,8 @@ Every character has one.
 | :--- | :--- | :--- |
 | Vita | Heavenfall Tempest | Lightning pins everything near the target, then a giant katana falls from the sky. You cannot be hurt while casting. |
 | Elowen | Worldtree Ascendant | Roots hold everything near the target, then a giant arrow falls and grows into a glowing tree. Heals 700. You cannot be hurt while casting. |
+| Halvar | Wrath of the Skyforge | Lightning pins everything near the target, then a giant hammer falls from the storm. You cannot be hurt while casting. |
+| Durgan | Mountainbreaker | The ground shakes and holds everything near the target, then a giant axe splits it open. You cannot be hurt while casting. |
 | Remnant Overlord | Abyssal Harvest | Three waves roll outward. Jump over each, or dash through it. |
 | Vharok | Fall of the Dragonheart | Small meteors chase you, then a huge one lands. Get out of the great circle. |
 | Skaldrith | Absolute Zero | Everything freezes except the golden shelters. Reach one. |
@@ -154,7 +169,7 @@ Villains cast theirs shortly after awakening at half health, then about every 16
 
 Each villain has two lines, spoken in turn. The words are in `VILLAIN_LINES` in `src/villainVoice.ts`. `scripts/build_villain_voices.py` makes `public/voice/villains.mp3` from the plain recording beside it; change the effects there and run it again.
 
-Names, warning times and damage are at the top of `src/ultimates.ts`. Vita's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, Elowen's are in `src/heroes.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
+Names, warning times and damage are at the top of `src/ultimates.ts`. Vita's timing and reach are `ATTACKS.ultimate` in `src/combat.ts`, the other heroes' are in `src/heroes.ts`, and charge per hit is `ULTIMATE_GAIN` in the same file.
 
 ## Included changes
 

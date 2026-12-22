@@ -1,6 +1,6 @@
 # Cronic 3.0 validation
 
-The production build passes strict TypeScript checks. The 53 tests in `npm test` cover character movement, combat timing, boss abilities and navigation. Each map with water has its own swimming and bridge test. The suite also checks Windhaven’s two-way cathedral route, Wisteria’s summit climb and map-specific enemy positions. For Infernal Abyss it checks the walk from gate to throne, the cost of lava and where it throws the hero, and the geysers’ warning and damage.
+The production build passes strict TypeScript checks. The 58 tests in `npm test` cover character movement, combat timing, boss abilities and navigation. Each map with water has its own swimming and bridge test. The suite also checks Windhaven’s two-way cathedral route, Wisteria’s summit climb and map-specific enemy positions. For Infernal Abyss it checks the walk from gate to throne, the cost of lava and where it throws the hero, and the geysers’ warning and damage.
 
 The Enkanomiya test follows the main path in both directions, checks the tower boundary and verifies finite geometry. An additional test checks that a turn between clicks changes the next strike without redirecting the current one.
 
@@ -10,7 +10,7 @@ Chromium checks used software WebGL. The camera checks covered mouse capture, di
 
 - The audio tests check the packaged bank boundaries, spatial direction and distance falloff. The browser decoded the first 70 cues. The mixer produced a signal with ambience and impacts, reached silence on mute and restored audio on unmute.
 - A production build served under `/mini-genshin/` in Chromium passed pause, resume, mute and saved slider checks. A changed ambience level survived a reload.
-- Both hero rigs were checked during a turn, alternating strokes, deceleration and treading. The bridge test also checks that a swimmer cannot walk through the side of the deck.
+- All four hero rigs were checked during a turn, alternating strokes, deceleration and treading. The bridge test also checks that a swimmer cannot walk through the side of the deck.
 - The water tests cover finite geometry on the four maps with water, the six-ripple pool and fading wakes. Software WebGL rendered Wisteria Peak and Enkanomiya on High and Sakura Isle and Windhaven on Performance.
 - The Warden test loads the animated model and checks hand height and clip time when damage lands at 30, 60 and 120 simulation steps per second. A separate test checks both boss and Warden turns, acceleration and immobilisation.
 

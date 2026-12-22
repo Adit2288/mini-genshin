@@ -259,6 +259,8 @@ class SoundEngine {
   playLand(speed: number) { this.play('land', clamp(speed / 20, .18, .62)); }
   playCloth() { this.play('cloth', .21); }
   playSlash(pitch = 1, at?: Point) { this.play('steel', .54, pitch, at); }
+  /** Something heavy turning through the air. */
+  playHurl() { this.play('cast', .5, .72); }
   playShuriken() { this.play('cast', .43); }
   playBow(strength = 1) { this.play('loose', .53 * strength, 1.13 - .16 * strength); }
   playDraw() { this.play('draw', .21); }
@@ -271,7 +273,7 @@ class SoundEngine {
   }
   playElectroCharged(at?: Point) { this.play('crackle', .37, 1, at); }
   playBurst() { this.play('burst', .65); }
-  playUltimateOpening(hero: 'vita' | 'elowen') { this.play(hero === 'vita' ? 'surge' : 'grove', .6); }
+  playUltimateOpening(arms: 'sword' | 'bow' | 'hammer' | 'axe') { this.play(arms === 'bow' ? 'grove' : arms === 'axe' ? 'meteor' : 'surge', .6); }
   playThunder(strength = 1, at?: Point) { this.play('thunder', .72 * strength, 1, at); }
   playWorldtree() { this.play('worldtree', .62); }
   playSizzle() { this.play('sizzle', .5); }

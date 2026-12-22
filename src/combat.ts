@@ -1,8 +1,9 @@
 import type { MotionKey } from './characterMotions';
 import type { BowMotion } from './bowMotions';
+import type { HeavyMotion } from './heavyMotions';
 
 export interface AttackSpec {
-  clip: MotionKey | BowMotion;
+  clip: MotionKey | BowMotion | HeavyMotion;
   duration: number;
   contact: number;
   cancel: number;
@@ -12,6 +13,8 @@ export interface AttackSpec {
   advance: number;
   /** Bows only: when the string is gripped and let go. */
   draw?: readonly [number, number];
+  /** Lighter blows before the main one, as fractions of the action. */
+  ticks?: readonly number[];
 }
 
 /** Seconds and normalized clip markers, shared by gameplay and animation. */

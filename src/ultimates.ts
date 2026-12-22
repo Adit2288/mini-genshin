@@ -186,7 +186,7 @@ function meteorRock(radius: number): THREE.Mesh {
 }
 
 /** Jagged spikes standing on the terrain. Raise `position.y` from below to make them erupt. */
-function spikeField(points: { x: number; z: number; size: number }[], origin: THREE.Vector3, color: number, glow: number, width = 0.34): THREE.InstancedMesh {
+export function spikeField(points: { x: number; z: number; size: number }[], origin: THREE.Vector3, color: number, glow: number, width = 0.34): THREE.InstancedMesh {
   const mesh = new THREE.InstancedMesh(
     new THREE.ConeGeometry(width, 1, 5).translate(0, 0.4, 0),
     new THREE.MeshStandardMaterial({ color, emissive: glow, emissiveIntensity: 0.5, roughness: 0.4, flatShading: true }),
