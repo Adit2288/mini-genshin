@@ -1,0 +1,25 @@
+.journal-screen { position:fixed; z-index:36; inset:0; display:grid; place-items:center; background:#050f20a8; padding:16px; }
+.journal-screen[hidden], .field-bag[hidden], .talk-prompt[hidden], .loot-notice[hidden] { display:none; }
+.journal-screen section { max-height:94vh; overflow:auto; width:min(100%,610px); border:1px solid #ebd2a380; border-radius:20px; padding:clamp(18px,3vw,34px); background:linear-gradient(150deg,#1b3854f7,#0c192cf7); box-shadow:0 18px 70px #0006; }
+.journal-screen header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.journal-screen h2 { color:#fff3da; font:32px/1.25 Georgia,serif; margin-top:5px; }
+.journal-screen small { font-size:11px; color:#ffdfa1; letter-spacing:.12em; text-transform:uppercase; }
+.journal-screen p { margin:15px 0; color:#d7e4f8; font-size:14px; line-height:1.6; }
+.journal-screen .j-line { font:21px/1.45 Georgia,serif; color:white; }
+.journal-screen button,.field-bag,.talk-prompt,.loot-notice { color:#f5f9ff; font:500 14px/1.4 system-ui; padding:10px 16px; border:1px solid #e1c69480; border-radius:12px; background:#0a1b30bd; pointer-events:auto; cursor:pointer; }
+.journal-screen button:not(:disabled):hover, .field-bag:hover,.talk-prompt:hover,.j-gear button[aria-pressed=true] { border-color:#ffe8ac; background:#345779; }
+.journal-screen button:disabled { opacity:.6; cursor:default; }
+.j-task { border-left:2px solid #ffdfa1; padding-left:14px; margin:20px 0; }
+.j-task p { margin:0; }
+.j-gear { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:8px; }
+.j-gear button { text-align:left; padding:12px; font-size:13px; }
+.j-gear b { display:block; font:18px/1.35 Georgia,serif; margin:5px 0; }
+.j-travel { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.j-travel button { padding:8px 10px; font-size:13px; }
+.field-bag { align-self:flex-start; padding:5px 12px; border-radius:24px; font-size:12px; color:#ffdfa1; }
+.talk-prompt, .loot-notice { position:fixed; left:50%; bottom:26vh; transform:translateX(-50%); border-radius:22px; color:#ffe3a7; }
+.loot-notice { bottom:auto; top:22vh; pointer-events:none; cursor:default; }
+#j-next { background:#ffe3a7; color:#152234; font-weight:700; }
+#j-next:hover { background:#fff1cb; }
+.touch .field-bag { padding:5px 9px; font-size:11px; }
+.touch .talk-prompt { bottom:35vh; }

@@ -15,6 +15,20 @@
 
 ---
 
+## Private online 1v1
+
+Choose **1v1** on two PCs. One player creates a room and shares the eight-character code. The other enters it and clicks **Join**. Pick fighters, then both click **Ready**. The match lasts up to 90 seconds. A knockout ends it early. When time expires, the higher remaining health percentage wins. You can rematch in the same room.
+
+![Vita facing Halvar in a private duel](./docs/online-duel.png)
+
+Use **WASD** to move, hold **left mouse** to attack, drag with **right mouse** to look around, and use **Shift** to dodge. **F, E, R, Q** and **X** use your hero’s abilities. [Online play and relay setup](./ONLINE_PLAY.md) covers all keys and connection options. The default build uses direct WebRTC connections with PeerJS signaling. The optional Node server supports connections through a shared WebSocket relay.
+
+## Adventure
+
+Talk to Mira near the starting point with **N**. Follow the gold diamond, clear the road and find Orin across the bridge. Each map has a chapter to complete. The three Windhaven beacons lie beyond the old city route. You can reach them on foot without a loading screen.
+
+Use **B** for your bag and journal. Enemies grant experience, gear and healing tonics. Equip one weapon, one armor piece and one charm. Each hero keeps separate progress up to level 20 in this browser. Adventure items and levels do not affect duels. Switching maps through the journal loads the destination and restarts its combat waves.
+
 ## Playing on a phone
 
 Open the game in a browser with WebGL 2. Choose a hero and tap a map. Landscape gives you the widest view. Portrait also works. Touch devices start in **Performance** mode. Tap the graphics button on the map screen to switch to **High**.

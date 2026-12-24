@@ -1,4 +1,4 @@
-name: Deploy Cronic 2.0 to GitHub Pages
+name: Deploy Cronic 3.0 to GitHub Pages
 
 on:
   push:
@@ -24,7 +24,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm test
       - run: npm run build
+        env:
+          VITE_DUEL_SERVER: ${{ vars.VITE_DUEL_SERVER }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

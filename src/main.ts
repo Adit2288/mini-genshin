@@ -1,6 +1,8 @@
+import { Journal } from './adventure/journal';
 import { contactShadows } from './surfaces';
 import './style.css';
 import './mobile.css';
+import { setupLobby, type Session } from './duel/lobby';
 import { bindTouch, touchScreen } from './touch';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -158,13 +160,15 @@ function labelSkills(): void {
 }
 
 /** Map choice. `?map=` or `?villain=` links skip the menu. */
-function chooseMap(): Promise<MapId> {
+function chooseMap(): Promise<MapId | Session> {
   const asked = params.get('map');
   if (asked && Object.prototype.hasOwnProperty.call(MAPS, asked)) return Promise.resolve(asked as MapId);
   if (firstVillain) return Promise.resolve('island');
   const quality = document.getElementById('quality')!;
   quality.textContent = lowQuality ? 'Graphics · Performance' : 'Graphics · High';
   quality.addEventListener('click', () => {
+    if (document.getElementById('map-menu')!.classList.contains('duel')) params.set('mode', 'duel');
+    else params.delete('mode');
     params.set('quality', lowQuality ? 'high' : 'low');
     location.search = params.toString();
   });
@@ -172,6 +176,10 @@ function chooseMap(): Promise<MapId> {
   const menu = document.getElementById('map-menu')!;
   const cards = document.getElementById('map-cards')!;
   return new Promise((resolve) => {
+    setupLobby(heroId, session => {
+      menu.classList.add('hidden');
+      resolve(session);
+    });
     for (const [id, map] of Object.entries(MAPS)) {
       const card = document.createElement('button');
       card.type = 'button';
@@ -184,7 +192,7 @@ function chooseMap(): Promise<MapId> {
       cards.append(card);
     }
     menu.classList.remove('hidden');
-    (cards.firstElementChild as HTMLElement).focus({ preventScroll: true });
+    if (!menu.classList.contains('duel')) (cards.firstElementChild as HTMLElement).focus({ preventScroll: true });
   });
 }
 
@@ -199,6 +207,18 @@ async function initGame(): Promise<void> {
   // Assets load behind the menu, so choosing a map rarely means waiting.
   const loading = loadAllGameAssets(lowQuality);
   const mapId = await chooseMap();
+  if (typeof mapId !== 'string') {
+    document.getElementById('hud')!.classList.add('hidden');
+    loadingBanner.textContent = 'Preparing the arena…';
+    try {
+      const { playDuel } = await import('./duel/play');
+      await playDuel(mapId, loading, scene, camera, renderer, lowQuality, loadingBanner);
+    } catch (error) {
+      console.error(error);
+      mapId.leave('Could not load the arena. Refresh and try again.');
+    }
+    return;
+  }
   const elfTextures = heroId === 'elowen' ? loadElfTextures() : null;
   // Counts as the click that lets the browser play sound.
   sound.unlock(mapId);
@@ -307,7 +327,7 @@ async function initGame(): Promise<void> {
   };
 
   const onShurikenHit = (pos: THREE.Vector3, dmg: number, arrow?: ProjectileHit) => {
-    const hit = enemyMgr.checkProjectileHit(pos, dmg, vfx, arrow);
+    const hit = enemyMgr.checkProjectileHit(pos, journal.damage(dmg), vfx, arrow);
     if (hit) {
       registerComboHit();
       player.gainUltimate(arrow ? (arrow.heavy ? 6 : 4) : ULTIMATE_GAIN.shuriken);
@@ -423,6 +443,13 @@ async function initGame(): Promise<void> {
     // Browsers refuse this for a moment after Esc. Then a click in the world does it.
     if (!touchScreen && !fallback) void capture(true);
   }
+  const journal = new Journal(player, mapId, scene, world.obstacles, vfx, () => {
+    if (paused || intro || opening || player.isDefeated) return false;
+    pause();
+    pauseMenuEl.classList.add('hidden');
+    return true;
+  }, resume, (map) => openPage({map, hero:heroId, nointro:''}));
+  enemyMgr.onDefeated = type => journal.defeated(type);
   document.getElementById('btn-menu')!.addEventListener('click', pause);
   document.getElementById('pause-resume')!.addEventListener('click', resume);
   document.getElementById('pause-home')!.addEventListener('click', () => openPage({}));
@@ -464,6 +491,10 @@ async function initGame(): Promise<void> {
   window.addEventListener('keydown', (e) => {
     sound.unlock();
     const code = e.code;
+    if (journal.visible) {
+      if (!e.repeat && (code==='Escape' || code==='KeyB' || code==='KeyN')) journal.close();
+      return;
+    }
     if (paused) {
       // The Esc that released the mouse may arrive here as well.
       if (code === 'Escape' && !e.repeat && performance.now() - pausedAt > 250) resume();
@@ -483,6 +514,8 @@ async function initGame(): Promise<void> {
       if (code === 'KeyX' || code === 'Enter' || code === 'Escape') opening.scene.skip();
       return;
     }
+    if (code === 'KeyB') { journal.open(); return; }
+    if (code === 'KeyN') { journal.talk(); return; }
     if (code === 'Escape') {
       pause();
       return;
@@ -815,6 +848,7 @@ async function initGame(): Promise<void> {
       minimapCtx.fillRect(-2.35, getRiverCenterZ(0)-getRiverHalfWidth(0)-1.8, 4.7, 2*(getRiverHalfWidth(0)+1.8));
     }
     minimapCtx.restore();
+    journal.draw(minimapCtx,cx,cy,scale);
 
     for (const e of enemyMgr.enemies) {
       const ex = cx + (e.position.x - player.position.x) * scale;
@@ -877,7 +911,8 @@ async function initGame(): Promise<void> {
     waveBadgeEl.textContent = `Wave ${enemyMgr.waveNumber} · Left: ${enemyMgr.enemies.length}`;
 
     const obj = enemyMgr.getNearestObjective(player.position);
-    questBadgeEl.textContent = obj ? `◆ ${obj.label} · ${obj.distance}m` : '◆ Area Cleared!';
+    questBadgeEl.textContent = journal.objective ? '◆ ' + journal.objective :
+      obj ? `◆ ${obj.label} · ${obj.distance}m` : '◆ Area Cleared!';
 
     if (comboHits > 0) {
       comboBadgeEl.classList.remove('hidden');
@@ -1002,7 +1037,7 @@ async function initGame(): Promise<void> {
     const hitEvent = player.update(dt, moveInput, world.obstacles, vfx);
     world.water.wake(player.position, player.facingYaw, player.waterState === 'swim' ? player.speed : 0, dt);
     if (hitEvent) {
-      const landed = enemyMgr.applyPlayerHit(hitEvent, vfx);
+      const landed = enemyMgr.applyPlayerHit({...hitEvent, damage:journal.damage(hitEvent.damage)}, vfx);
       if (landed > 0) {
         registerComboHit();
         player.gainUltimate(hitEvent.light ? 2 : ULTIMATE_GAIN[hitEvent.kind]);
@@ -1087,6 +1122,7 @@ async function initGame(): Promise<void> {
     groundActors(player.position, enemyMgr.enemies);
     villainVoice.update(dt, enemyMgr.villainCasting);
     if (!opening) vfx.update(dt, camera);
+    journal.update(dt, elapsed, !intro && !opening);
     updateHud();
 
     if (composer) composer.render(); else renderer.render(scene, camera);

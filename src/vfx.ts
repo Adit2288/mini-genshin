@@ -92,6 +92,22 @@ export class VfxSystem {
     this.uiLayer = uiLayer;
   }
 
+  /** Release effects still in flight when a duel ends. Leave cached weapon models intact. */
+  clearRound(): void {
+    for (const item of this.effects) item.dispose();
+    for (const item of [...this.slashes, ...this.rings]) {
+      this.scene.remove(item.mesh);
+      item.mesh.geometry.dispose();
+      item.mat.dispose();
+    }
+    for (const item of this.particles) { this.scene.remove(item.sprite); item.mat.dispose(); }
+    for (const item of this.bolts) { this.scene.remove(item.line); item.line.geometry.dispose(); item.mat.dispose(); }
+    for (const item of this.shurikens) this.scene.remove(item.mesh);
+    for (const item of this.popups) item.el.remove();
+    this.effects = []; this.slashes = []; this.rings = []; this.particles = [];
+    this.bolts = []; this.shurikens = []; this.popups = [];
+  }
+
   spawnSlashArc(
     origin: THREE.Vector3,
     yaw: number,
@@ -444,7 +460,8 @@ export class VfxSystem {
         const sy = (-this.projVec.y * 0.5 + 0.5) * h;
         p.el.style.display = 'block';
         p.el.style.left = `${sx}px`;
-        p.el.style.top = `${sy}px`;
+        const top = this.uiLayer.id === 'd-effects' ? Math.max(115, sy) : sy;
+        p.el.style.top = `${top}px`;
         const popScale = t < 0.16 ? 0.7 + (t / 0.16) * 0.55 : 1.25 - (t - 0.16) * 0.35;
         p.el.style.transform = `translate(-50%, -50%) scale(${popScale.toFixed(2)})`;
         p.el.style.opacity = t > 0.6 ? `${((1 - t) / 0.4).toFixed(2)}` : '1';

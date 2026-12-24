@@ -698,7 +698,7 @@ test('map selection switches boundaries, boss locations and district labels toge
     const manager = new EnemyManager(new THREE.Scene(), element() as any, assets);
     const boss = manager.enemies.find(e => e.type === 'boss')!;
     assert.equal(boss.position.z, map === 'windhaven' ? -78 : map === 'enkanomiya' ? -24 : -21);
-    assert.equal(ISLAND_RADIUS, map === 'windhaven' ? 138 : map === 'enkanomiya' ? 88 : 56);
+    assert.equal(ISLAND_RADIUS, map === 'windhaven' ? 180 : map === 'enkanomiya' ? 88 : 56);
     assert.equal(
       districtName(0, map === 'enkanomiya' ? -24 : -78),
       map === 'enkanomiya'
@@ -1502,4 +1502,184 @@ test('Windhaven pursuit uses the alley around a real house and stays out of its 
     assert.ok(!walls.some(o => Math.hypot(o.x-boss.position.x, o.z-boss.position.z) < o.radius + .82));
   }
   assert.ok(turned && boss.position.distanceTo(player.position) < 3.2, boss.position.toArray().join(', '));
+});
+
+import { DuelMatch, Action, type Pair, type Side, ARENA } from '../src/duel/match';
+import { type FramePacket, Lockstep } from '../src/duel/sync';
+import { Progress, threshold, cap, maps } from '../src/adventure/progress';
+import { buildPlaces } from '../src/adventure/places';
+
+const duelCamera = new THREE.PerspectiveCamera();
+function duelPair() {
+  setActiveMap('enkanomiya');
+  const s = new THREE.Scene();
+  const pair = [0,1].map(()=>new PlayerController(s,{...assets,heroVrm:null,hero:'vita'})) as Pair<PlayerController>;
+  return new DuelMatch(pair,vfx);
+}
+test('duel accepts simultaneous hits, starts fresh and resolves a double KO fairly', t => {
+  t.after(()=>setActiveMap('island'));
+  const m=duelPair();
+  const [a,b]=m.fighters;
+  for(let n=0;n<180;n++) m.step([Action.attack,Action.up],duelCamera);
+  assert.equal(m.tick,0);
+  assert.equal(a.combatState,'none');
+  assert.equal(b.position.z,ARENA.z);
+  a.position.x=-.65; b.position.x=.65;
+  a.hp=b.hp=100;
+  for(let n=0;n<40;n++) m.step([Action.attack,Action.attack],duelCamera);
+  assert.equal(m.result,'draw');
+  assert.equal(a.hp,0); assert.equal(b.hp,0);
+  new DuelMatch(m.fighters,vfx);
+  assert.equal(a.hp,a.maxHp);
+  assert.equal(b.isDefeated,false);
+  assert.equal(b.combatState,'none');
+  assert.equal(a.iFrameTimer,0);
+});
+test('dodge i-frames, arena bounds and a timed duel scored by health percentage', t=>{
+  t.after(()=>setActiveMap('island'));
+  const m=duelPair();
+  m.tick=0;
+  const [a,b]=m.fighters;
+  a.position.x=-.7; b.position.x=.7;
+  m.step([Action.attack,0],duelCamera);
+  for(let n=0;n<7;n++)m.step([0,0],duelCamera);
+  m.step([0,Action.dash|Action.left],duelCamera);
+  for(let n=0;n<120;n++)m.step([Action.left,Action.right],duelCamera);
+  assert.equal(b.hp,b.maxHp);
+  for(const p of m.fighters) assert.ok(Math.hypot(p.position.x,p.position.z-ARENA.z)<=ARENA.radius+.0001);
+  m.tick=90*60-1;
+  b.maxHp=4600; b.hp=3800;
+  m.step([0,0],duelCamera);
+  assert.equal(m.result,0);
+});
+test('two frame queues with unequal refresh rates agree on every final health total, even with delayed batches',t=>{
+  t.after(()=>setActiveMap('island'));
+  const packets: Pair<FramePacket[]>=[[],[]];
+  const games = ([0,1] as Side[]).map(i=>new Lockstep(duelPair(), i, p=>packets[1-i].push(p)));
+  assert.equal(games[0].receive(1,[4]),false);
+  assert.equal(games[0].receive(0,[null]),false);
+  for (let i=0;i<2000;i++) {
+    games.forEach((game,index)=>{
+      if(index===1 && i%2) return;
+      if(i%5===0) {
+        for (const p of packets[index].splice(0)) assert.ok(game.receive(p.first,p.keys));
+      }
+      const mask=index===1?0:game.match.tick<72?Action.right:Action.attack;
+      game.advance(index===1?1/30:1/60,mask,duelCamera,120);
+    });
+    if (games.every(g=>g.match.result!==null)) break;
+  }
+  assert.equal(games[0].match.result,0);
+  assert.equal(games[1].match.result,0);
+  assert.equal(games[0].match.tick,games[1].match.tick);
+  assert.deepEqual(games[0].match.fighters.map(p=>p.hp),games[1].match.fighters.map(p=>p.hp));
+});
+test('hero saves, drops, one item per slot, quest gates and one-time chapter rewards',()=>{
+  const memory=new Map<string,string>();
+  const store={getItem:(key:string)=>memory.get(key)??null,setItem:(k:string,v:string)=>{memory.set(k,v);}};
+  const p=new Progress('vita',store);
+  p.toggle('fang');
+  assert.equal(p.gear.Weapon,undefined);
+  assert.equal(p.speak('windhaven','orin'),'');
+  assert.equal(p.light('windhaven',0),'');
+  p.speak('windhaven','mira');
+  p.kill('windhaven','slime');
+  p.kill('windhaven','hammer');
+  p.kill('windhaven','boss');
+  p.toggle('edge'); p.toggle('coat');
+  const stats=p.stats;
+  p.toggle('fang');
+  assert.equal(p.stats.attack,stats.attack+8);
+  assert.equal(p.stats.life,stats.life);
+  assert.equal(p.speak('windhaven','mira'),'');
+  p.speak('windhaven','orin');
+  p.light('windhaven',2);
+  assert.equal(p.light('windhaven',2),'');
+  p.light('windhaven',0);p.light('windhaven',1);
+  assert.ok(p.speak('windhaven','mira'));
+  const xp=p.xp;
+  assert.equal(p.speak('windhaven','mira'),'');
+  assert.equal(p.xp,xp);
+  assert.equal(p.chapters.windhaven.stage,'done');
+  assert.equal(p.chapters.inferno.stage,'meet');
+  const loaded=new Progress('vita',store);
+  assert.equal(loaded.xp,xp);
+  assert.equal(loaded.gear.Weapon,'fang');
+  assert.equal(loaded.chapters.windhaven.stage,'done');
+  assert.equal(new Progress('durgan',store).level,1);
+  while(loaded.drink()){}
+  assert.equal(loaded.brews,0);
+  assert.equal(loaded.drink(),false);
+});
+test('malformed and unavailable adventure saves cannot grant illegal stats or break play',()=>{
+  const p=new Progress('vita',{getItem:()=>JSON.stringify({xp:1e12,brews:-2,gear:{Weapon:'coat',Armor:'mail'},bag:['coat','invalid']}),setItem:()=>{}});
+  assert.equal(p.level,cap);
+  assert.equal(p.xp,threshold(cap));
+  assert.equal(p.brews,0);
+  assert.deepEqual(p.gear,{});
+  const noStorage=new Progress('vita',{getItem:()=>'{',setItem:()=>{throw new Error('unavailable')}});
+  noStorage.kill('island','slime');
+  assert.equal(noStorage.saving,false);
+  assert.equal(noStorage.xp,45);
+});
+test('all five stories start within talking range and landmarks stand on dry playable terrain',t=>{
+  t.after(()=>setActiveMap('island'));
+  for (const map of maps) {
+    setActiveMap(map);
+    const {places}=buildPlaces(new THREE.Scene(),map,[]);
+    assert.equal(places.length,map==='windhaven'?5:3);
+    const spawn=new THREE.Vector3(0,getGroundHeight(0,22),22);
+    assert.ok(places[0].position.distanceTo(spawn)<=3.25,map);
+    for(const p of places) {
+      assert.ok(Math.hypot(p.position.x,p.position.z)<ISLAND_RADIUS-2,p.name);
+      assert.equal(riverDepth(p.position.x,p.position.z),0,p.name);
+      if(map==='windhaven' && p.kind==='beacon') assert.equal(districtName(p.position.x,p.position.z),p.name);
+    }
+  }
+});
+
+test('duel mirror matches own two independent rigs and start with both arms lowered', async t=>{
+  t.after(()=>setActiveMap('island'));
+  setActiveMap('enkanomiya');
+  const a=await archer('vita'), b=await archer('vita');
+  new DuelMatch([a.elf, b.elf],vfx);
+  assert.notEqual(a.elf.group,b.elf.group);
+  for (const item of [a,b]) {
+    const at = (bone:string) => item.heroVrm.humanoid.getNormalizedBoneNode(bone).getWorldPosition(new THREE.Vector3());
+    for (const side of ['left','right']) assert.ok(at(side+'Hand').y < at(side+'UpperArm').y-.08);
+  }
+  a.elf.triggerSkillE(a.elf.onArrow,b.elf.position);
+  assert.equal(b.elf.combatState,'none');
+  assert.equal(b.elf.cdSkillE,0);
+});
+
+test('projectiles from one seat cannot hit twice or recharge the wrong player',t=>{
+  t.after(()=>setActiveMap('island'));
+  const m=duelPair();
+  m.tick=0;
+  const [a,b]=m.fighters;
+  const arrow={struck:new Set<number>(),direction:new THREE.Vector3(1,0,0),element:'nature' as const};
+  assert.equal(a.onArrow(a.position,300,arrow),false);
+  assert.equal(a.onArrow(b.position,300,arrow),true);
+  assert.equal(a.onArrow(b.position,300,arrow),false);
+  m.step([0,0],duelCamera);
+  assert.equal(a.hp,a.maxHp);
+  assert.equal(b.hp,b.maxHp-Math.round(300*.63));
+  assert.ok(a.ultimateCharge>b.ultimateCharge);
+  assert.ok(b.ultimateCharge<4);
+});
+
+test('terrain alignment restores the animated leg pose before the next sample',async t=>{
+  setActiveMap('island');
+  t.after(()=>setActiveMap('island'));
+  const {elf,run}=await archer('vita');
+  run(.6);
+  const turns = [...elf.footing.previous.entries()] as [THREE.Object3D,THREE.Quaternion][];
+  assert.ok(turns.length>=3);
+  assert.ok(turns.some(([bone,base])=>bone.quaternion.angleTo(base)>.01));
+  elf.footing.restore();
+  for(const [bone,base] of turns) assert.ok(base.equals(bone.quaternion));
+  elf.jump();
+  run(.08);
+  assert.equal(elf.footing.previous.size,0);
 });

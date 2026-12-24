@@ -6,7 +6,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist "node_modules\.bin\vite.cmd" (
+if not exist "node_modules\peerjs\package.json" (
   call npm ci --no-audit --no-fund
   if errorlevel 1 (
     pause
