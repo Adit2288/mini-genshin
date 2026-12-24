@@ -25,6 +25,7 @@ import type { ProjectileHit } from './archery';
 import { HeroIntro } from './intro';
 import { UltimateScene } from './ultimateScene';
 import { VillainVoice } from './villainVoice';
+import { showSplash } from './splash';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const loadingBanner = document.getElementById('loading-banner')!;
@@ -129,11 +130,15 @@ let heroId: HeroId = 'vita';
 
 function showHeroChoice(): void {
   const row = document.getElementById('hero-cards')!;
-  for (const [id, hero] of Object.entries(HEROES)) {
+  for (const [i, [id, hero]] of Object.entries(HEROES).entries()) {
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'hero-card';
-    card.innerHTML = `<img src="./heroes/${id}.jpg" alt="" /><span><b>${hero.name}</b>${hero.blurb}</span>`;
+    card.style.setProperty('--accent', `#${hero.trail.toString(16).padStart(6, '0')}`);
+    card.style.setProperty('--i', String(i));
+    const role = hero.ranged ? 'Ranged' : 'Melee';
+    card.innerHTML = `<img src="./heroes/${id}.jpg" alt="" /><span><b>${hero.name}</b>${hero.blurb}`
+      + `<small class="hero-tags"><em>${role}</em><em>${hero.hp} HP</em></small></span>`;
     const mark = () => card.setAttribute('aria-pressed', String(heroId === id));
     card.addEventListener('click', () => {
       heroId = id as HeroId;
@@ -158,10 +163,17 @@ function labelSkills(): void {
 }
 
 /** Map choice. `?map=` or `?villain=` links skip the menu. */
-function chooseMap(): Promise<MapId> {
+async function chooseMap(): Promise<MapId> {
   const asked = params.get('map');
-  if (asked && Object.prototype.hasOwnProperty.call(MAPS, asked)) return Promise.resolve(asked as MapId);
-  if (firstVillain) return Promise.resolve('island');
+  if (asked && Object.prototype.hasOwnProperty.call(MAPS, asked)) {
+    document.getElementById('splash')?.remove();
+    return asked as MapId;
+  }
+  if (firstVillain) {
+    document.getElementById('splash')?.remove();
+    return 'island';
+  }
+  await showSplash(params);
   const quality = document.getElementById('quality')!;
   quality.textContent = lowQuality ? 'Graphics · Performance' : 'Graphics · High';
   quality.addEventListener('click', () => {
@@ -172,10 +184,11 @@ function chooseMap(): Promise<MapId> {
   const menu = document.getElementById('map-menu')!;
   const cards = document.getElementById('map-cards')!;
   return new Promise((resolve) => {
-    for (const [id, map] of Object.entries(MAPS)) {
+    for (const [i, [id, map]] of Object.entries(MAPS).entries()) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'map-card';
+      card.style.setProperty('--i', String(i + 2));
       card.innerHTML = `<img src="./maps/${id}.jpg" alt="" /><b>${map.name}</b><span>${map.blurb}</span>`;
       card.addEventListener('click', () => {
         menu.classList.add('hidden');

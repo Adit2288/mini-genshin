@@ -113,3 +113,5 @@ The game code uses the [MIT License](./LICENSE). The bundled avatars are legacy 
 - Boss: [Darkness Shibu by pixiv](https://github.com/madjin/vrm-samples/blob/master/vroid/beta/Darkness_Shibu.vrm)
 
 See [animation credits](./THIRD_PARTY_ANIMATIONS.md) for the animation sources.
+
+The glass logo reveal on the intro screen ([glassReveal.ts](./src/glassReveal.ts)) ports the shader and timeline of [zanwei/glass-icon-reveal](https://github.com/zanwei/glass-icon-reveal) (MIT).

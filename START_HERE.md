@@ -26,6 +26,10 @@ Performance skips the extra reflection, shadow and bloom passes and limits pixel
 3. Approach a Gate Warden and turn the camera. Its footsteps and armour should change sides in headphones. Watch the warning circle, then listen for the impact as the swing lands.
 4. Press **Esc** and adjust **Effects**, **Ambience** and **Voices**. Press **M** to mute everything. The browser remembers the levels and mute setting for this site. If audio is silent when opening a map link, click inside the game first.
 
+## Intro screen
+
+The first visit in a browser session opens on the Cronic emblem, revealed through liquid glass, and a few lines on the game. Any key, click or tap goes on to the start screen. Add `?intro` to the address to see it again. Links with `?map=` or `?villain=` skip it. The words are in `index.html`, the emblem and timing in `src/splash.ts`, the glass in `src/glassReveal.ts`.
+
 ## Heroes
 
 Choose one at the top of the start screen. The game remembers your choice.
