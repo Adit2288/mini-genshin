@@ -18,7 +18,7 @@ let activeMap: MapId = 'island';
 /** Choose the map. Call it before building the world: terrain, player and enemies all read from it. */
 export function setActiveMap(id: MapId): void {
   activeMap = id;
-  ISLAND_RADIUS = id === 'windhaven' ? 138 : id === 'enkanomiya' ? 88 : id === 'inferno' ? 74 : 56;
+  ISLAND_RADIUS = id === 'windhaven' ? 180 : id === 'enkanomiya' ? 88 : id === 'inferno' ? 74 : 56;
 }
 
 export function getActiveMap(): MapId {
@@ -327,6 +327,9 @@ export function districtName(x: number, z: number): string {
     return z < -1 ? 'Field of Chains' : 'Gate of the Damned';
   }
   if (activeMap !== 'windhaven') return MAPS[activeMap].name;
+  if (Math.hypot(x-139,z-62)<23) return 'Moonbell Grove';
+  if (Math.hypot(x+139,z-62)<23) return 'Tidal Arch';
+  if (Math.hypot(x,z-150)<23) return 'South Watch';
   if (getBridgeDeckHeight(x,z) !== null) return 'Dawn Bridge';
   if (Math.abs(z-getRiverCenterZ(x)) <= getRiverHalfWidth(x)) return 'Mirror Lake';
   if (inTown(x,z)) {

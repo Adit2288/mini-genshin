@@ -1,3 +1,4 @@
+import { Footing } from './footing';
 import * as THREE from 'three';
 import { VRM } from '@pixiv/three-vrm';
 import { LoadedGameAssets } from './assets';
@@ -63,6 +64,8 @@ export class PlayerController {
   readonly hero;
   /** Called by arrows to find out what they hit. */
   onArrow: ShurikenHitCallback = () => false;
+  /** Only the arena uses the shorter interruption windows and reduced healing. */
+  dueling = false;
   hp: number;
   maxHp: number;
   stamina = 100;
@@ -113,6 +116,7 @@ export class PlayerController {
   private leanedChest?: THREE.Object3D;
   private chestBase = new THREE.Quaternion();
   private footRestHeight = 0.07;
+  private footing = new Footing();
 
   get isDefeated(): boolean { return this.deathTimer > 0; }
   get speed(): number { return this.horizontalVelocity.length(); }
@@ -213,6 +217,30 @@ export class PlayerController {
     this.facingYaw = Math.PI;
     this.group.rotation.y = this.facingYaw;
     scene.add(this.group);
+  }
+
+  /** Restore the combat state between online rounds without loading either rig again. */
+  resetDuel(): void {
+    this.dueling = true;
+    this.cancelAttack();
+    this.recallWeapon();
+    this.hp = this.maxHp;
+    this.stamina = this.maxStamina;
+    this.ultimateCharge = this.regrowth = this.charged = this.stoneskin = 0;
+    this.cdDash = this.cdStorm = this.cdShuriken = this.cdBurstQ = this.cdSkillE = 0;
+    this.iFrameTimer = this.hurtGrace = this.dashTimer = this.hurtTimer = this.deathTimer = 0;
+    this.landingTimer = this.comboStep = this.comboResetTimer = this.turnLean = this.locomotionSpeed = 0;
+    this.bufferedCommand = this.aim = null;
+    this.delayedHits = [];
+    this.horizontalVelocity.set(0, 0, 0);
+    this.knockVelocity.set(0, 0, 0);
+    this.gliderMesh.visible = this.gliding = false;
+    this.velY = 0;
+    this.grounded = true;
+    this.mixer?.stopAllAction();
+    this.currentClipKey = null;
+    if (this.vrm) this.vrm.scene.position.y = 0;
+    this.playClip('idle', 0);
   }
 
   setHeroVrm(vrm: VRM): void {
@@ -316,6 +344,7 @@ export class PlayerController {
 
   /** Where arrows leave the bow. */
   muzzle(): THREE.Vector3 {
+    if (this.dueling) return this.position.clone().setY(this.position.y + 1.25);
     this.group.updateMatrixWorld(true);
     return this.bow && this.vrm ? this.bow.object.getWorldPosition(new THREE.Vector3()) : this.position.clone().setY(this.position.y + 1.35);
   }
@@ -395,6 +424,7 @@ export class PlayerController {
   }
 
   private projectileOrigin(): THREE.Vector3 {
+    if (this.dueling) return this.position.clone();
     const hand = this.vrm?.humanoid.getNormalizedBoneNode('leftHand');
     if (hand) {
       this.group.updateMatrixWorld(true);
@@ -587,7 +617,7 @@ export class PlayerController {
 
   heal(amount: number, vfx: VfxSystem): void {
     if (this.isDefeated) return;
-    this.hp = Math.min(this.maxHp, this.hp + amount);
+    this.hp = Math.min(this.maxHp, this.hp + (this.dueling ? Math.round(amount * .42) : amount));
     vfx.spawnParticles(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0x4ade80, 14, 4.5);
   }
 
@@ -831,20 +861,20 @@ export class PlayerController {
     this.gliding = false;
     this.gliderMesh.visible = false;
     this.hp = Math.max(0, this.hp - amount);
-    this.iFrameTimer = 0.55;
-    this.hurtGrace = 0.55;
+    this.iFrameTimer = this.dueling ? .31 : .55;
+    this.hurtGrace = this.iFrameTimer;
     this.horizontalVelocity.multiplyScalar(0.2);
     this.knockVelocity.set(from ? this.position.x - from.x : -Math.sin(this.facingYaw), 0,
       from ? this.position.z - from.z : -Math.cos(this.facingYaw)).normalize().multiplyScalar(4);
-    this.hurtTimer = amount >= 200 ? 0.6 : 0.34;
-    const reaction = amount >= 200 ? 'stagger' : 'hurt';
+    this.hurtTimer = this.dueling ? .19 : amount >= 200 ? 0.6 : 0.34;
+    const reaction = amount >= 200 && !this.dueling ? 'stagger' : 'hurt';
     if (this.waterState === 'swim') {
       this.playClip('tread', .19);
       sound.playWater('slosh');
       vfx.spawnWaterRipple(this.position.clone().setY(WATER_LEVEL), false, .97);
     } else this.playClip(reaction, .04, (this.actions[reaction]?.getClip().duration ?? this.hurtTimer) / this.hurtTimer, true);
     sound.playHit(false);
-    vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), `-${amount}`, 'player-hit');
+    vfx.spawnDamagePopup(this.position.clone().add(new THREE.Vector3(0, this.dueling ? .45 : 1.5, 0)), `-${amount}`, 'player-hit');
     if (this.hp === 0) {
       this.regrowth = this.charged = this.stoneskin = 0;
       this.recallWeapon();
@@ -926,6 +956,7 @@ export class PlayerController {
     vfx: VfxSystem
   ): ActiveHitEvent | null {
     dt = Math.min(0.05, Math.max(0, dt));
+    this.footing.restore();
     // Restore the sampled pose first. Three skips writing identical keyframes,
     // so an additive lean would otherwise accumulate during a long turn.
     if (this.leanedChest) {
@@ -986,7 +1017,7 @@ export class PlayerController {
     if (this.regrowth > 0) {
       const step = Math.min(dt, this.regrowth);
       this.regrowth -= step;
-      this.hp = Math.min(this.maxHp, this.hp + 200 * step);
+      this.hp = Math.min(this.maxHp, this.hp + (this.dueling ? 84 : 200) * step);
     }
 
     if (this.gliding) {
@@ -1392,6 +1423,9 @@ export class PlayerController {
     this.group.updateMatrixWorld(true);
     const lowest = Math.min(left.getWorldPosition(new THREE.Vector3()).y, right.getWorldPosition(new THREE.Vector3()).y);
     hips.position.y += THREE.MathUtils.clamp(this.position.y + this.footRestHeight - lowest, -0.6, 0.15);
+    if (this.stage || this.dueling || this.waterState !== 'dry' || this.actionKind !== 'none' || this.hurtTimer>0) return;
+    this.footing.plant(this.vrm,'left',this.position.y,this.footRestHeight,this.facingYaw);
+    this.footing.plant(this.vrm,'right',this.position.y,this.footRestHeight,this.facingYaw);
   }
 
   private animateFallback(isMoving: boolean): void {

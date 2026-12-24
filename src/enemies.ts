@@ -110,6 +110,7 @@ interface Hazard {
 export class EnemyManager {
   enemies: Enemy[] = [];
   defeatedCount = 0;
+  onDefeated?: (type: EnemyType) => void;
   waveNumber = 1;
 
   private scene: THREE.Scene;
@@ -779,6 +780,7 @@ export class EnemyManager {
     if (enemy.hp <= 0) {
       enemy.dead = true;
       this.defeatedCount++;
+      this.onDefeated?.(enemy.type);
       vfx.spawnParticles(enemy.position.clone().add(new THREE.Vector3(0, 0.9, 0)), getActiveMap() === 'inferno' ? 0xff7a22 : 0x38bdf8, 18, 7);
       enemy.deathTimer = 0.85;
       enemy.staggerTimer = 0;

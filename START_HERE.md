@@ -2,6 +2,12 @@
 
 Pick Enkanomiya, Windhaven, Sakura Isle, Wisteria Peak or Infernal Abyss. Play as Vita, Elowen, Halvar or Durgan. Four bosses rotate across waves.
 
+## New modes
+
+- Choose **1v1** for a private internet match on two PCs. See [ONLINE_PLAY.md](./ONLINE_PLAY.md) for room creation, controls and the optional relay.
+- Choose **Adventure** for the normal map picker and hero entrance. Press **N** at a keeper or beacon. Press **B** to see your quest, change gear, drink a tonic or travel.
+- Adventure saves are local to each hero, browser and website address. The bag protects quest progress when switching maps. Travel starts a fresh wave at the destination. Clearing browser data also clears the saves.
+
 ## Run on Windows
 
 Install Node.js 22.12 or later. Double-click `RUN_WINDOWS.bat` or run these commands in the project folder.

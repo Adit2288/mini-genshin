@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "vite build --ssr tests/regression.ts --outDir .test-build && node --test .test-build/regression.js"
+    "test": "vite build --ssr tests/regression.ts --outDir .test-build && node --test .test-build/regression.js tests/rooms.mjs",
+    "start": "node server/start.mjs",
+    "dev:relay": "vite --mode relay"
   },
   "keywords": [],
   "author": "",
@@ -13,11 +15,14 @@
   "description": "",
   "dependencies": {
     "@pixiv/three-vrm": "^3.6.1",
-    "three": "^0.187.0"
+    "peerjs": "^1.5.5",
+    "three": "^0.187.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
   }
